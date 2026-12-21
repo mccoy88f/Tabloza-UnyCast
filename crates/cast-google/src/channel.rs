@@ -1,9 +1,12 @@
 use cast_core::{CastError, ErrorCode};
 use prost::Message;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
+use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, PeerMisbehaved,
+    SignatureScheme, StreamOwned,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -79,7 +82,10 @@ impl Channel {
                 if connection.read_tls(&mut socket).map_err(io_error)? == 0 {
                     return Err(rejected());
                 }
-                connection.process_new_packets().map_err(|_| rejected())?;
+                connection.process_new_packets().map_err(|error| {
+                    debug("tls", "handshake", &error.to_string());
+                    rejected()
+                })?;
             }
         }
         let mut channel = Self {
@@ -359,6 +365,11 @@ fn config() -> &'static Arc<ClientConfig> {
 /// Cast receivers present a certificate for the Cast ecosystem rather than a
 /// Web PKI certificate for their LAN IP. Verify proof of possession in the
 /// TLS handshake. Device authentication is a separate Cast protocol step.
+///
+/// The handshake signature is checked against the certificate's public key
+/// alone: some receivers (an LG webOS TV with built-in Cast) present a
+/// self-signed X.509 version 1 certificate, which webpki refuses to parse as an
+/// end-entity certificate.
 #[derive(Debug)]
 struct LanVerifier(Arc<CryptoProvider>);
 
@@ -380,12 +391,25 @@ impl ServerCertVerifier for LanVerifier {
         cert: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            signature,
-            &self.0.signature_verification_algorithms,
-        )
+        let spki = public_key_info(cert)?;
+        let key = webpki::RawPublicKeyEntity::try_from(&spki).map_err(|_| bad_certificate())?;
+        let algorithms = self
+            .0
+            .signature_verification_algorithms
+            .mapping
+            .iter()
+            .find(|(scheme, _)| *scheme == signature.scheme)
+            .map(|(_, algorithms)| *algorithms)
+            .ok_or(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme)?;
+        // As in rustls: several algorithms can share a scheme (ECDSA curves).
+        algorithms
+            .iter()
+            .find(|algorithm| {
+                key.verify_signature(**algorithm, message, signature.signature())
+                    .is_ok()
+            })
+            .map(|_| HandshakeSignatureValid::assertion())
+            .ok_or_else(|| CertificateError::BadSignature.into())
     }
 
     fn verify_tls13_signature(
@@ -394,9 +418,9 @@ impl ServerCertVerifier for LanVerifier {
         cert: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(
+        verify_tls13_signature_with_raw_key(
             message,
-            cert,
+            &public_key_info(cert)?,
             signature,
             &self.0.signature_verification_algorithms,
         )
@@ -405,4 +429,70 @@ impl ServerCertVerifier for LanVerifier {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
     }
+}
+
+fn bad_certificate() -> rustls::Error {
+    CertificateError::BadEncoding.into()
+}
+
+/// SubjectPublicKeyInfo of an X.509 certificate, of any version (v1 has no
+/// `version` field and no extensions).
+fn public_key_info(
+    cert: &CertificateDer<'_>,
+) -> Result<SubjectPublicKeyInfoDer<'static>, rustls::Error> {
+    let certificate = der_element(cert.as_ref(), SEQUENCE)
+        .ok_or_else(bad_certificate)?
+        .contents;
+    let mut fields = der_element(certificate, SEQUENCE)
+        .ok_or_else(bad_certificate)?
+        .contents;
+    if fields.first() == Some(&VERSION) {
+        fields = der_element(fields, VERSION)
+            .ok_or_else(bad_certificate)?
+            .rest;
+    }
+    // serialNumber, signature, issuer, validity, subject
+    for tag in [INTEGER, SEQUENCE, SEQUENCE, SEQUENCE, SEQUENCE] {
+        fields = der_element(fields, tag).ok_or_else(bad_certificate)?.rest;
+    }
+    let spki = der_element(fields, SEQUENCE).ok_or_else(bad_certificate)?;
+    Ok(SubjectPublicKeyInfoDer::from(spki.whole.to_vec()))
+}
+
+const INTEGER: u8 = 0x02;
+const SEQUENCE: u8 = 0x30;
+/// `[0] EXPLICIT Version` of TBSCertificate.
+const VERSION: u8 = 0xa0;
+
+struct DerElement<'a> {
+    whole: &'a [u8],
+    contents: &'a [u8],
+    rest: &'a [u8],
+}
+
+/// One DER element with the given tag at the start of `input` (definite lengths only).
+fn der_element(input: &[u8], tag: u8) -> Option<DerElement<'_>> {
+    if *input.first()? != tag {
+        return None;
+    }
+    let first = *input.get(1)?;
+    let (length, header) = if first < 0x80 {
+        (usize::from(first), 2)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > 4 {
+            return None;
+        }
+        let bytes = input.get(2..2 + count)?;
+        let length = bytes
+            .iter()
+            .fold(0usize, |length, byte| (length << 8) | usize::from(*byte));
+        (length, 2 + count)
+    };
+    let end = header.checked_add(length)?;
+    Some(DerElement {
+        whole: input.get(..end)?,
+        contents: input.get(header..end)?,
+        rest: input.get(end..)?,
+    })
 }

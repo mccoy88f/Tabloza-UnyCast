@@ -1,5 +1,6 @@
 use super::*;
 use cast_core::{MediaSource, PlaybackState, StopOutcome};
+use rcgen::PublicKeyData;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection};
 use std::net::TcpListener;
@@ -177,4 +178,117 @@ fn plays_queries_and_stops_a_correlated_session_over_tls() {
     assert_eq!(playback.stop().unwrap(), StopOutcome::Stopped);
     assert_eq!(playback.stop().unwrap(), StopOutcome::Stopped);
     receiver.join().unwrap();
+}
+
+/// Receiver certificate as an LG webOS TV presents it: self-signed X.509 version 1, no extensions.
+fn version_1_certificate(key: &rcgen::KeyPair) -> CertificateDer<'static> {
+    fn element(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let contents = parts.concat();
+        let mut out = vec![tag];
+        match contents.len() {
+            len @ 0..=0x7f => out.push(len as u8),
+            len @ 0x80..=0xff => out.extend([0x81, len as u8]),
+            len => out.extend([0x82, (len >> 8) as u8, len as u8]),
+        }
+        out.extend(contents);
+        out
+    }
+    // ecdsa-with-SHA256
+    let algorithm = element(
+        0x30,
+        &[&element(
+            0x06,
+            &[&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]],
+        )],
+    );
+    let name = element(
+        0x30,
+        &[&element(
+            0x31,
+            &[&element(
+                0x30,
+                &[
+                    &element(0x06, &[&[0x55, 0x04, 0x03]]),
+                    &element(0x0c, &[b"866922a3-51e2-4989-87f2-3f220bad455e"]),
+                ],
+            )],
+        )],
+    );
+    let validity = element(
+        0x30,
+        &[
+            &element(0x17, &[b"261221000000Z"]),
+            &element(0x17, &[b"261222000000Z"]),
+        ],
+    );
+    let tbs = element(
+        0x30,
+        &[
+            &element(0x02, &[&[1]]),
+            &algorithm,
+            &name,
+            &validity,
+            &name,
+            &key.subject_public_key_info(),
+        ],
+    );
+    let signature = rcgen::SigningKey::sign(key, &tbs).unwrap();
+    CertificateDer::from(element(
+        0x30,
+        &[&tbs, &algorithm, &element(0x03, &[&[0], &signature])],
+    ))
+}
+
+#[derive(Debug)]
+struct FixedCertificate(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for FixedCertificate {
+    fn resolve(
+        &self,
+        _: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn opens_a_channel_to_a_receiver_with_a_version_1_certificate() {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = version_1_certificate(&key);
+    assert_eq!(
+        public_key_info(&cert).unwrap().as_ref(),
+        key.subject_public_key_info().as_slice()
+    );
+    let signer = rustls::crypto::ring::sign::any_supported_type(
+        &PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    )
+    .unwrap();
+    let certified = Arc::new(rustls::sign::CertifiedKey::new(vec![cert], signer));
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(FixedCertificate(certified.clone()))),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            Receiver::accept(&listener, &config);
+        });
+        Channel::open(address).unwrap_or_else(|error| panic!("{version:?}: {error:?}"));
+        receiver.join().unwrap();
+    }
+}
+
+#[test]
+fn reads_the_public_key_of_a_version_3_certificate() {
+    let receiver = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    assert_eq!(
+        public_key_info(receiver.cert.der()).unwrap().as_ref(),
+        receiver.signing_key.subject_public_key_info().as_slice()
+    );
+    assert!(public_key_info(&CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01])).is_err());
 }
