@@ -126,7 +126,11 @@ impl NodeStream {
     #[napi(js_name = "pushVideo")]
     pub fn push_video(&self, data: Buffer, pts_us: f64, keyframe: bool) -> Result<()> {
         let pts = micros(pts_us)?;
-        guard(|| self.stream.push_video(&data, pts, keyframe).map_err(cast_error))
+        guard(|| {
+            self.stream
+                .push_video(&data, pts, keyframe)
+                .map_err(cast_error)
+        })
     }
 
     /// One or more AAC ADTS frames.
