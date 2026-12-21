@@ -278,8 +278,12 @@ fn opens_a_channel_to_a_receiver_with_a_version_1_certificate() {
         let receiver = thread::spawn(move || {
             Receiver::accept(&listener, &config);
         });
-        Channel::open(address).unwrap_or_else(|error| panic!("{version:?}: {error:?}"));
+        // il canale resta aperto finché il ricevitore non ha letto CONNECT: chiuderlo subito fa
+        // interrompere la lettura su Windows (WSAECONNABORTED)
+        let channel =
+            Channel::open(address).unwrap_or_else(|error| panic!("{version:?}: {error:?}"));
         receiver.join().unwrap();
+        drop(channel);
     }
 }
 
