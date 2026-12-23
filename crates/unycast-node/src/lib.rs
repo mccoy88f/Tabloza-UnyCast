@@ -34,11 +34,20 @@ pub async fn probe_media(endpoint: Value) -> Result<()> {
 }
 
 #[napi]
-pub async fn play(endpoint: Value, url: String, mime_type: String) -> Result<NodeSession> {
+pub async fn play(
+    endpoint: Value,
+    url: String,
+    mime_type: String,
+    replace_running_app: Option<bool>,
+) -> Result<NodeSession> {
     let endpoint = parse_endpoint(endpoint)?;
     let source = MediaSource::new(&url, &mime_type).map_err(cast_error)?;
     blocking(move || {
-        let session = unycast::play(&endpoint, &source).map_err(cast_error)?;
+        let options = CastOptions {
+            replace_running_app: replace_running_app.unwrap_or(false),
+            ..CastOptions::default()
+        };
+        let session = unycast::play_with(&endpoint, &source, options).map_err(cast_error)?;
         Ok(NodeSession {
             endpoint_id: session.endpoint_id().to_owned(),
             protocol: to_value(session.protocol())?,

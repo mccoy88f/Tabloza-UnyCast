@@ -65,7 +65,8 @@ export interface DiscoveryWatch {
 export function discover(options?: { timeoutMs?: number }): Promise<DiscoverySnapshot>;
 export function options(device: Device, mode?: Mode): CastingOption[];
 export function probeMedia(endpoint: Endpoint): Promise<void>;
-export function play(endpoint: Endpoint, source: MediaSource): Promise<Session>;
+/** `replaceRunningApp` (Google Cast): stop another running app. Only after the user agreed. */
+export function play(endpoint: Endpoint, source: MediaSource, options?: { replaceRunningApp?: boolean }): Promise<Session>;
 export function watch(options?: { scanTimeoutMs?: number; intervalMs?: number }): DiscoveryWatch;
 
 export interface StreamStats {

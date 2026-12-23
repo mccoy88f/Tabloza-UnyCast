@@ -62,8 +62,9 @@ async function probeMedia(endpoint) {
   return nativeCall(() => binding.probeMedia(endpoint));
 }
 
-async function play(endpoint, { url, mimeType }) {
-  const session = await nativeCall(() => binding.play(endpoint, url, mimeType));
+/** `replaceRunningApp` (Google Cast) only after the user agreed to stop the running app. */
+async function play(endpoint, { url, mimeType }, { replaceRunningApp = false } = {}) {
+  const session = await nativeCall(() => binding.play(endpoint, url, mimeType, Boolean(replaceRunningApp)));
   return Object.freeze({
     endpointId: session.endpointId,
     protocol: session.protocol,

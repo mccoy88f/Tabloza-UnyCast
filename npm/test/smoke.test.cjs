@@ -105,7 +105,7 @@ test('probes, plays, queries and idempotently stops a simulated DLNA receiver', 
     const session = await unycast.play(endpoint, {
       url: 'http://' + address + '/clip.mp4',
       mimeType: 'video/mp4',
-    });
+    }, { replaceRunningApp: true });
     assert.equal(session.endpointId, 'mock');
     assert.equal(session.protocol, 'dlna');
     assert.equal(await session.status(), 'playing');

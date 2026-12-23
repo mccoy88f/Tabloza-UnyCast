@@ -82,7 +82,7 @@ Su Google Cast `mirror` usa **Cast Streaming** (il protocollo di «Trasmetti sch
 
 Quando un ricevitore si aggancia o perde un'immagine, `stream.take_keyframe_request()` diventa vero una volta: l'host deve far produrre subito un keyframe al suo encoder. Le sessioni Cast Streaming ricevono i frame da `Stream` attraverso un `FrameSink`; i pacchetti segnalati come persi vengono reinviati da una breve cronologia.
 
-Con l'HLS il ricevitore parte `start_behind` segmenti dietro la diretta (`EXT-X-START`). Valori misurati: segmenti da 0,5 s e `start_behind: 1` danno ~2 s su un'app AirPlay e ~5 s sul Default Media Receiver; i valori predefiniti (2 s, 3) sono i più prudenti. Se il ricevitore ha un'altra app attiva, `mirror` restituisce `SessionConflict`; `mirror_with` con `replace_running_app: true` la chiude, da usare solo dopo la conferma dell'utente.
+Con l'HLS il ricevitore parte `start_behind` segmenti dietro la diretta (`EXT-X-START`). Valori misurati: segmenti da 0,5 s e `start_behind: 1` danno ~2 s su un'app AirPlay e ~5 s sul Default Media Receiver; i valori predefiniti (2 s, 3) sono i più prudenti. Se il ricevitore ha un'altra app attiva, `mirror` restituisce `SessionConflict`; `mirror_with` con `replace_running_app: true` la chiude, da usare solo dopo la conferma dell'utente. Lo stesso vale per i file: `play_with` in Rust, `play(endpoint, media, { replaceRunningApp: true })` in Node.
 
 ## AirPlay
 
