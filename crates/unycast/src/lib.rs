@@ -37,7 +37,7 @@ pub fn options(device: &Device, mode: Mode) -> impl Iterator<Item = CastingOptio
             _ if announced_unsupported(endpoint, mode) => Support::Unsupported,
             Mode::Media if backend(endpoint).is_ok() => Support::Experimental,
             // Mirror = live stream produced by the host: Cast Streaming or HLS on Google Cast,
-            // HLS on AirPlay receivers that accept video from a URL.
+            // screen mirroring or HLS on AirPlay.
             Mode::Mirror
                 if matches!(
                     backend(endpoint),
@@ -69,15 +69,16 @@ pub fn probe_media(endpoint: &Endpoint) -> Result<(), CastError> {
     }
 }
 
-/// How a live stream reaches a Google Cast receiver.
+/// How a live stream reaches a Google Cast or AirPlay receiver.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Transport {
-    /// Cast Streaming when the receiver accepts it, otherwise HLS.
+    /// Google Cast: Cast Streaming when the receiver accepts it, otherwise HLS.
+    /// AirPlay: screen mirroring on AirPlay 2 receivers, HLS on the others.
     #[default]
     Auto,
-    /// Cast Streaming only (about 0.4 s of delay).
+    /// Cast Streaming or AirPlay 2 screen mirroring only (less than a second of delay).
     Streaming,
-    /// HLS through the Default Media Receiver (a few seconds of delay).
+    /// HLS that the receiver fetches (a few seconds of delay).
     Hls,
 }
 
@@ -87,10 +88,13 @@ pub struct CastOptions {
     /// Stop another app running on the receiver (Google Cast) instead of failing with
     /// `SessionConflict`. Set it only after the user confirmed.
     pub replace_running_app: bool,
-    /// Transport for live streams on Google Cast.
+    /// Transport for live streams.
     pub transport: Transport,
     /// Saved AirPlay pairing (`airplay_pair_finish`) for receivers that require a PIN.
     pub airplay_credentials: Option<String>,
+    /// AirPlay 2 screen mirroring: time between capture and playback, 250 ms by default. Raise
+    /// it when the TV drops pictures or sound.
+    pub target_delay_ms: Option<u32>,
 }
 
 fn airplay_credentials(
@@ -150,12 +154,12 @@ pub fn play_with(
         )?),
         Backend::AirPlay(address) => {
             let credentials = airplay_credentials(&options)?;
-            Playback::AirPlay(cast_airplay::play(
+            Playback::AirPlay(Box::new(cast_airplay::play(
                 address,
                 media.url(),
                 0.0,
                 credentials.as_ref(),
-            )?)
+            )?))
         }
     };
     Ok(Session {
@@ -208,7 +212,14 @@ pub fn mirror_with(
             let source = MediaSource::live(&url, "application/x-mpegurl")?;
             play_with(endpoint, &source, options)
         }
-        // AirPlay receivers fetch the HLS playlist themselves (`POST /play`). They keep up
+        Backend::AirPlay(address)
+            if options.transport == Transport::Streaming
+                || (options.transport == Transport::Auto
+                    && announced_unsupported(endpoint, Mode::Media)) =>
+        {
+            mirror_airplay(endpoint, address, stream, &options)
+        }
+        // Other AirPlay receivers fetch the HLS playlist themselves (`POST /play`). They keep up
         // close to the live edge: one segment behind measured about 2 s with 0.5 s segments.
         Backend::AirPlay(address) => {
             let url = stream.url_for_behind(address.ip(), AIRPLAY_START_BEHIND)?;
@@ -248,6 +259,7 @@ impl Session {
             Playback::Dlna(playback) => playback.status(),
             Playback::AirPlay(playback) => playback.status(),
             Playback::Streaming(playback) => playback.status(),
+            Playback::AirPlayMirror(playback) => playback.mirroring.status(),
         }
     }
 
@@ -257,6 +269,10 @@ impl Session {
             Playback::Dlna(playback) => playback.stop(),
             Playback::AirPlay(playback) => playback.stop(),
             Playback::Streaming(playback) => playback.stop(),
+            Playback::AirPlayMirror(playback) => {
+                playback.sinks.remove(playback.sink);
+                playback.mirroring.stop()
+            }
         }
     }
 }
@@ -264,8 +280,72 @@ impl Session {
 enum Playback {
     GoogleCast(cast_google::Playback),
     Dlna(cast_dlna::Playback),
-    AirPlay(cast_airplay::Playback),
+    AirPlay(Box<cast_airplay::Playback>),
     Streaming(StreamingPlayback),
+    AirPlayMirror(AirPlayMirror),
+}
+
+/// An AirPlay 2 screen mirroring session fed by a `Stream` through a sink.
+struct AirPlayMirror {
+    mirroring: Arc<cast_airplay::mirror::Mirroring>,
+    sinks: Arc<cast_stream::Sinks>,
+    sink: u64,
+}
+
+struct AirPlaySink {
+    /// Weak: dropping the session ends it, and the stream then forgets this sink.
+    mirroring: std::sync::Weak<cast_airplay::mirror::Mirroring>,
+    sinks: std::sync::Weak<cast_stream::Sinks>,
+}
+
+impl cast_stream::FrameSink for AirPlaySink {
+    fn video(&mut self, access_unit: &[u8], pts_us: u64, _keyframe: bool) -> bool {
+        let Some(mirroring) = self.mirroring.upgrade() else {
+            return false;
+        };
+        let going = mirroring.send_video(access_unit, pts_us);
+        if mirroring.take_keyframe_request()
+            && let Some(sinks) = self.sinks.upgrade()
+        {
+            sinks.request_keyframe();
+        }
+        going
+    }
+
+    fn audio(&mut self, adts_frame: &[u8], pts_us: u64) -> bool {
+        self.mirroring
+            .upgrade()
+            .is_some_and(|mirroring| mirroring.send_audio(adts_frame, pts_us))
+    }
+}
+
+fn mirror_airplay(
+    endpoint: &Endpoint,
+    address: SocketAddr,
+    stream: &Stream,
+    options: &CastOptions,
+) -> Result<Session, CastError> {
+    let mirroring = Arc::new(cast_airplay::mirror::start(
+        address,
+        airplay_credentials(options)?.as_ref(),
+        options
+            .target_delay_ms
+            .map(|ms| Duration::from_millis(ms.into())),
+    )?);
+    let sinks = stream.sinks();
+    let sink = sinks.add(Box::new(AirPlaySink {
+        mirroring: Arc::downgrade(&mirroring),
+        sinks: Arc::downgrade(&sinks),
+    }));
+    Ok(Session {
+        endpoint_id: endpoint.id.clone(),
+        protocol: endpoint.protocol,
+        playback: Playback::AirPlayMirror(AirPlayMirror {
+            mirroring,
+            sinks,
+            sink,
+        }),
+    })
 }
 
 /// A Cast Streaming session fed by a `Stream` through a sink.

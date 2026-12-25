@@ -88,3 +88,8 @@ Prova del 3 dicembre 2026 sull'app «Android AirPlay» della BRAVIA (si presenta
 - Riprova sulla BRAVIA: app AirPlay (file, 16 segmenti) e Google Cast (Cast Streaming, 938 fotogrammi, Spotify sostituito con consenso).
 - AirPlay 2 (abbinamento con PIN e di passaggio, pair-verify, canale cifrato, sessione con orologio NTP): ramo `airplay2-session`, note in `docs/airplay2-sessione.md` di quel ramo. Sul Mac il video da URL non parte (stesso limite di pyatv).
 
+## Duplicazione AirPlay 2 per TV senza FairPlay (25 dicembre 2026)
+
+- Corretta l'affermazione precedente: FairPlay serve per Apple TV e Mac, non per le TV che non lo annunciano (Samsung, LG, TCL).
+- `mirror` invia H.264 e ALAC cifrati alle TV AirPlay 2 con abbinamento a codice; `airplayPairStart`, `airplayCredentials` e `targetDelayMs` disponibili anche in Node.
+- Prove **con fixture**: ricevitore simulato in Rust, test Node del binding su Linux x64. Prove **su hardware**: nessuna. Dettagli in [airplay2-sessione](airplay2-sessione.md).

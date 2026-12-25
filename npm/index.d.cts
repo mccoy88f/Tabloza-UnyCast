@@ -7,7 +7,7 @@ export type StopOutcome = 'stopped' | 'already-idle' | 'source-changed';
 
 export type CastErrorCode = 'DiscoveryDenied' | 'NetworkUnreachable' | 'Timeout'
   | 'UnsupportedMode' | 'InvalidEndpoint' | 'InvalidSource' | 'SessionConflict'
-  | 'ReceiverRejected' | 'Internal';
+  | 'ReceiverRejected' | 'PairingRequired' | 'Internal';
 
 export interface CastError {
   code: CastErrorCode;
@@ -66,7 +66,7 @@ export function discover(options?: { timeoutMs?: number }): Promise<DiscoverySna
 export function options(device: Device, mode?: Mode): CastingOption[];
 export function probeMedia(endpoint: Endpoint): Promise<void>;
 /** `replaceRunningApp` (Google Cast): stop another running app. Only after the user agreed. */
-export function play(endpoint: Endpoint, source: MediaSource, options?: { replaceRunningApp?: boolean }): Promise<Session>;
+export function play(endpoint: Endpoint, source: MediaSource, options?: { replaceRunningApp?: boolean; airplayCredentials?: string }): Promise<Session>;
 export function watch(options?: { scanTimeoutMs?: number; intervalMs?: number }): DiscoveryWatch;
 
 export interface StreamStats {
@@ -88,5 +88,17 @@ export interface Stream {
 }
 
 export function createStream(options?: { segmentMs?: number; window?: number }): Stream;
-/** `transport`: 'auto' (Cast Streaming, else HLS), 'streaming' or 'hls'. */
-export function mirror(endpoint: Endpoint, stream: Stream, options?: { replaceRunningApp?: boolean; transport?: 'auto' | 'streaming' | 'hls' }): Promise<Session>;
+/**
+ * `transport`: 'auto' (Cast Streaming or AirPlay 2 mirroring, else HLS), 'streaming' or 'hls'.
+ * `airplayCredentials`: from `airplayPairStart`. Without them a TV that wants a code fails with
+ * `PairingRequired`. `targetDelayMs` (AirPlay 2, 50-2000, default 250): capture to playback.
+ */
+export function mirror(endpoint: Endpoint, stream: Stream, options?: { replaceRunningApp?: boolean; transport?: 'auto' | 'streaming' | 'hls'; airplayCredentials?: string; targetDelayMs?: number }): Promise<Session>;
+
+export interface AirPlayPairing {
+  /** Code shown on the TV. Returns credentials holding a private key: store them safely. */
+  finish(code: string): Promise<string>;
+}
+
+/** Make an AirPlay TV show its pairing code. */
+export function airplayPairStart(endpoint: Endpoint): Promise<AirPlayPairing>;

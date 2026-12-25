@@ -6,7 +6,7 @@ UnyCast discovers media receivers on a local network and exposes controls to the
 |---|---|---|
 | Google Cast | IPv4 mDNS | Experimental HTTP(S) media and live streams via the Default Media Receiver |
 | DLNA | IPv4 SSDP | Experimental HTTP(S) media via AVTransport |
-| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on receivers that do not require pairing |
+| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on AirPlay 1 receivers; screen mirroring to AirPlay 2 TVs without FairPlay (not tested on a TV yet) |
 
 ## Use an endpoint selected by the host
 
@@ -73,3 +73,15 @@ The monitor returns the latest completed snapshot. Stopping wakes pending reader
 The package uses an optional native package for each target: macOS and Windows on x64 and arm64, and Linux glibc and musl on x64 and arm64. Keep optional dependencies enabled during install. A release must provide the platform package at the same version as this package.
 
 Use Google Cast on a trusted LAN with explicitly selected receivers. The experimental Cast TLS connection does not authenticate receiver identity. Use media links without credentials or secret tokens. DLNA controllers share AVTransport state, and two controllers using the same URL can be indistinguishable.
+
+## AirPlay 2 TVs that show a code
+
+```js
+import { airplayPairStart, mirror } from '@tabloza/unycast';
+
+const pairing = await airplayPairStart(endpoint);       // the TV shows a code
+const credentials = await pairing.finish(codeFromUser); // keep it like a password
+const session = await mirror(endpoint, stream, { airplayCredentials: credentials });
+```
+
+`mirror` fails with `PairingRequired` when the TV wants a code and has no valid pairing. The TV reads the sender's clock over UDP: allow incoming UDP in the firewall (ports 7880-7889 are tried first), or `status` fails with `NetworkUnreachable`. `targetDelayMs` (default 250) can be raised if the TV drops pictures or sound.

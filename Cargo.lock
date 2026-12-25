@@ -117,6 +117,7 @@ dependencies = [
  "symphonia-codec-aac",
  "symphonia-codec-alac",
  "symphonia-core",
+ "unycast",
 ]
 
 [[package]]

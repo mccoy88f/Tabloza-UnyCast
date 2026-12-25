@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast airplay pair ENDPOINT_ID --json   (chiede il PIN mostrato sulla TV)\n     unycast --help\n\nCredenziali AirPlay salvate: variabile d'ambiente UNYCAST_AIRPLAY_CREDENTIALS.";
+const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] [--delay-ms MS] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast airplay pair ENDPOINT_ID --json   (chiede il PIN mostrato sulla TV)\n     unycast --help\n\nCredenziali AirPlay salvate: variabile d'ambiente UNYCAST_AIRPLAY_CREDENTIALS.";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn main() -> ExitCode {
@@ -147,6 +147,7 @@ fn main() -> ExitCode {
             let (mut replace, mut live) = (false, None);
             let mut config = unycast::StreamConfig::default();
             let mut transport = unycast::Transport::Auto;
+            let mut delay_ms = None;
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 if flag == "--replace" {
@@ -167,6 +168,15 @@ fn main() -> ExitCode {
                         .and_then(|f| f.parse::<u64>().ok())
                     {
                         Some(ms) => config.segment_target = Duration::from_millis(ms),
+                        None => return usage_error(),
+                    }
+                } else if flag == "--delay-ms" {
+                    match flags
+                        .next()
+                        .and_then(|f| f.to_str())
+                        .and_then(|f| f.parse::<u32>().ok())
+                    {
+                        Some(ms) => delay_ms = Some(ms),
                         None => return usage_error(),
                     }
                 } else if flag == "--transport" {
@@ -200,6 +210,7 @@ fn main() -> ExitCode {
                         live,
                         config,
                         transport,
+                        delay_ms,
                     },
                 )),
                 _ => usage_error(),
@@ -310,6 +321,8 @@ struct RunOptions {
     live: Option<u64>,
     config: unycast::StreamConfig,
     transport: unycast::Transport,
+    /// AirPlay 2 screen mirroring delay.
+    delay_ms: Option<u32>,
 }
 
 fn stream_files(
@@ -324,6 +337,7 @@ fn stream_files(
         live,
         config,
         transport,
+        delay_ms,
     } = run;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -402,22 +416,22 @@ fn stream_files(
             replace_running_app: replace,
             transport,
             airplay_credentials: airplay_credentials(),
+            target_delay_ms: delay_ms,
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
         eprintln!("Trasmissione avviata su {}", endpoint.address);
         let deadline = Instant::now() + duration;
         let mut last = None;
         while Instant::now() < deadline {
-            if let Ok(status) = session.status()
-                && last != Some(status)
-            {
-                eprintln!(
-                    "Stato: {}",
-                    serde_json::to_value(status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default()
-                );
+            let status = match session.status() {
+                Ok(status) => serde_json::to_value(status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                Err(error) => error.to_string(),
+            };
+            if last.as_ref() != Some(&status) {
+                eprintln!("Stato: {status}");
                 last = Some(status);
             }
             if signal.recv_timeout(Duration::from_secs(2)).is_ok() {
@@ -457,6 +471,7 @@ fn stream_live(
         replace,
         config,
         transport,
+        delay_ms,
         ..
     } = run;
     use std::io::Read;
@@ -551,10 +566,19 @@ fn stream_live(
             replace_running_app: replace,
             transport,
             airplay_credentials: airplay_credentials(),
+            target_delay_ms: delay_ms,
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
         eprintln!("Trasmissione live avviata su {}", endpoint.address);
-        let _ = signal.recv_timeout(duration);
+        let deadline = Instant::now() + duration;
+        let mut last = None;
+        while Instant::now() < deadline && signal.recv_timeout(Duration::from_secs(2)).is_err() {
+            let status = session.status().map_err(|error| error.to_string());
+            if last.as_ref() != Some(&status) {
+                eprintln!("Stato: {status:?}");
+                last = Some(status);
+            }
+        }
         let outcome = session.stop()?;
         Ok(serde_json::json!({"outcome": outcome, "seconds": started.elapsed().as_secs()}))
     })();

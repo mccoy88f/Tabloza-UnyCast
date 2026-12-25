@@ -20,4 +20,30 @@ Il protocollo Cast Streaming (OFFER/ANSWER, intestazione RTP Cast, cifratura dei
 
 Fra le dipendenze transitive (`cargo metadata`) compaiono anche licenze diverse da MIT/Apache-2.0 che vanno riportate nella distribuzione dei binari: Unicode-3.0 (componenti ICU usati da `url`), BSD-3-Clause (`subtle`), ISC (`rustls-webpki`, `untrusted`, `libloading`), MIT OR BSD-3-Clause (`if-addrs`), Zlib OR Apache-2.0 OR MIT (`dispatch2`) e Unlicense OR MIT (`memchr`). Sono tutte licenze permissive, compatibili con la licenza MIT del progetto.
 
-Il provider AirPlay (`cast-airplay`) usa solo la libreria standard e `ring` per l'identificativo di sessione; segue l'API HTTP pubblica di AirPlay per i video da URL.
+Il provider AirPlay (`cast-airplay`) segue l'API HTTP pubblica di AirPlay per i video da URL. Per la duplicazione usa `ring`, [socket2](https://github.com/rust-lang/socket2) (MIT OR Apache-2.0) e [Symphonia](https://github.com/pdeljanov/Symphonia) (`symphonia-core`, `symphonia-common`, `symphonia-codec-aac`; nei test anche `symphonia-codec-alac`) per decodificare l'AAC. **Symphonia ha licenza MPL-2.0**: è usata senza modifiche; chi distribuisce i binari deve indicare dove trovarne i sorgenti e conservarne la licenza.
+
+La duplicazione AirPlay 2 (`crates/cast-airplay/src/mirror/`) è scritta in Rust seguendo il protocollo implementato da [MirrorBridge](https://github.com/draczer01/mirrorbridge/tree/f8739b70c0f823b555774726d6d0eea1c382cfb5) (licenza MIT, esclusa la cartella `fairplay/`, LGPL, che non è stata usata):
+
+```text
+MIT License
+
+Copyright (c) 2026 MirrorBridge contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

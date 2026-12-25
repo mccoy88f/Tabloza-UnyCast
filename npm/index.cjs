@@ -63,8 +63,8 @@ async function probeMedia(endpoint) {
 }
 
 /** `replaceRunningApp` (Google Cast) only after the user agreed to stop the running app. */
-async function play(endpoint, { url, mimeType }, { replaceRunningApp = false } = {}) {
-  const session = await nativeCall(() => binding.play(endpoint, url, mimeType, Boolean(replaceRunningApp)));
+async function play(endpoint, { url, mimeType }, { replaceRunningApp = false, airplayCredentials } = {}) {
+  const session = await nativeCall(() => binding.play(endpoint, url, mimeType, Boolean(replaceRunningApp), airplayCredentials));
   return Object.freeze({
     endpointId: session.endpointId,
     protocol: session.protocol,
@@ -133,9 +133,27 @@ function createStream({ segmentMs = 2000, window = 8 } = {}) {
 }
 
 /** Show a live stream on the selected receiver. `replaceRunningApp` only after the user agreed. */
-async function mirror(endpoint, stream, { replaceRunningApp = false, transport = 'auto' } = {}) {
-  const session = await nativeCall(() => stream.native.mirror(endpoint, Boolean(replaceRunningApp), String(transport)));
+async function mirror(endpoint, stream, {
+  replaceRunningApp = false, transport = 'auto', airplayCredentials, targetDelayMs,
+} = {}) {
+  if (targetDelayMs !== undefined) milliseconds(targetDelayMs, 2000, 'targetDelayMs');
+  const session = await nativeCall(() => stream.native.mirror(
+    endpoint, Boolean(replaceRunningApp), String(transport), airplayCredentials, targetDelayMs,
+  ));
   return wrapSession(session);
+}
+
+/**
+ * Make an AirPlay TV show its pairing code. `finish(code)` returns the credentials to pass as
+ * `airplayCredentials`: they hold a private key, store them like a password.
+ */
+async function airplayPairStart(endpoint) {
+  const pairing = await nativeCall(() => binding.airplayPairStart(endpoint));
+  return Object.freeze({
+    async finish(code) {
+      return nativeCall(() => pairing.finish(String(code)));
+    },
+  });
 }
 
 function watch({ scanTimeoutMs = 4000, intervalMs = 2000 } = {}) {
@@ -153,4 +171,4 @@ function watch({ scanTimeoutMs = 4000, intervalMs = 2000 } = {}) {
   };
 }
 
-module.exports = { discover, options, probeMedia, play, watch, createStream, mirror };
+module.exports = { discover, options, probeMedia, play, watch, createStream, mirror, airplayPairStart };

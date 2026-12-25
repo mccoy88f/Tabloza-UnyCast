@@ -11,9 +11,8 @@ A Rust library, with Node.js and Electron bindings, to **find receivers on the l
 | Discovery | ✅ mDNS, verified | ✅ SSDP | ✅ mDNS |
 | Receiver probe | ✅ | ✅ | ✅ |
 | Media from a URL | ✅ experimental (Default Media Receiver) | ✅ experimental, hardware not tested | ✅ experimental (`POST /play`) |
-| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | — |
+| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | ⚠️ AirPlay 2 TVs without FairPlay (Samsung, LG, TCL…), with the code on screen: simulated receiver only, no TV tested yet |
 | Live, HLS | ✅ ~5 s measured | to do | ✅ receivers that accept `/play` without pairing (~2 s measured) |
-| Encrypted screen mirroring | — | — | ❌ requires Apple FairPlay |
 
 Tested on a Sony BRAVIA KD‑65XE8596 (Android TV with Google Cast and an AirPlay server app). Details, measurements and fixes in [STATUS](docs/STATUS.md) (Italian); roadmap in [ROADMAP](docs/ROADMAP.md) and the [streaming plan](docs/piano-trasmissione.md).
 
@@ -24,10 +23,11 @@ host: capture → encode H.264 (Annex B, no B-frames) + AAC ADTS
         │ push_video / push_audio
         ▼
 Stream ─┬─ live HLS over HTTP (LAN only, random path) ─► Default Media Receiver, AirPlay receivers (/play)
+        ├─ AirPlay 2 screen mirroring (ChaCha20‑Poly1305) ─► TVs with AirPlay built in, no FairPlay
         └─ Cast Streaming sessions (AES‑128‑CTR encrypted RTP) ─► built-in «Chrome Mirroring» receiver
 ```
 
-`mirror(endpoint, &stream)` picks the transport: on Google Cast it tries Cast Streaming and falls back to HLS if the receiver refuses; on AirPlay it hands the HLS playlist to the receiver, starting one segment behind the live edge. AirPlay support covers AirPlay 1 receivers: older Apple TVs and receiver apps (for example on Android TV), also when they ask a PIN for mirroring only. AirPlay 2 receivers (current Apple TVs, Macs, TVs with AirPlay built in: `srcvers` 300 or more) require pairing and are marked unsupported by discovery (`ReceiverRejected` if played anyway): pairing and an AirPlay 2 session are work in progress on the `airplay2-session` branch ([notes](https://github.com/mccoy88f/Tabloza-UnyCast/blob/airplay2-session/docs/airplay2-sessione.md)). Discovery marks receivers without video/HLS support as unsupported. The library announces itself to receivers as «Tabloza UnyCast» (`cast_core::SENDER_NAME`). One `Stream` can feed several receivers at once. Audio and video are encoded once: the Cast Streaming receiver accepts the same AAC ADTS frames used for HLS.
+`mirror(endpoint, &stream)` picks the transport: on Google Cast it tries Cast Streaming and falls back to HLS if the receiver refuses; on AirPlay it hands the HLS playlist to the receiver, starting one segment behind the live edge. This covers AirPlay 1 receivers: older Apple TVs and receiver apps (for example on Android TV), also when they ask a PIN for mirroring only. AirPlay 2 receivers (`srcvers` 300 or more) get encrypted screen mirroring instead, H.264 and ALAC sound with a default delay of 250 ms, if they announce it without Apple FairPlay, as TVs from Samsung, LG or TCL do. They usually want the code shown on the TV once: `airplay_pair_start` ([notes](docs/airplay2-sessione.md)). Apple TVs and Macs require FairPlay and stay unsupported. Discovery marks receivers without video/HLS support as unsupported. The library announces itself to receivers as «Tabloza UnyCast» (`cast_core::SENDER_NAME`). One `Stream` can feed several receivers at once. Audio and video are encoded once: the Cast Streaming receiver accepts the same AAC ADTS frames used for HLS.
 
 ## Try it
 
@@ -54,7 +54,7 @@ Build the CLI with `cargo build --workspace --release --locked` (binary `target/
 | `cast-discovery` | mDNS (Google Cast, AirPlay) and SSDP (DLNA) |
 | `cast-google` | Cast v2 channel over TLS, Default Media Receiver, Cast Streaming |
 | `cast-dlna` | AVTransport |
-| `cast-airplay` | AirPlay video from a URL (`/play`, `/playback-info`, `/stop`) |
+| `cast-airplay` | AirPlay video from a URL (`/play`, `/playback-info`, `/stop`), pairing with a code, AirPlay 2 screen mirroring |
 | `cast-stream` | MPEG‑TS muxer, live HLS playlist, HTTP server, outputs to Cast Streaming sessions |
 | `unycast` | Public API |
 | `unycast-node` | Node‑API binding |

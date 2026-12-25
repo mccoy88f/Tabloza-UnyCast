@@ -17,3 +17,5 @@ symphonia-core = { version = "=0.6.1", default-features = false }
 
 [dev-dependencies]
 symphonia-codec-alac = "=0.6.1"
+# The public API, tested against this crate's simulated receiver.
+unycast = { path = "../unycast" }

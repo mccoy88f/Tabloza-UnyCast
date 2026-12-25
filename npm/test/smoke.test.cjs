@@ -15,11 +15,25 @@ const airplay = {
 test('maps endpoints and typed failures across Node-API', async () => {
   const device = { id: 'test', name: 'Test receiver', endpoints: [airplay] };
   assert.deepEqual(unycast.options(device), [
-    { endpoint: airplay, mode: 'media', support: 'unsupported' },
+    { endpoint: airplay, mode: 'media', support: 'experimental' },
   ]);
   assert.throws(() => unycast.options(device, 'invalid'), { code: 'UnsupportedMode' });
   await assert.rejects(unycast.discover({ timeoutMs: 1.5 }), { code: 'InvalidSource' });
-  await assert.rejects(unycast.probeMedia(airplay), { code: 'UnsupportedMode' });
+  await assert.rejects(unycast.airplayPairStart({ ...airplay, protocol: 'google-cast' }), {
+    code: 'UnsupportedMode',
+  });
+  const stream = unycast.createStream();
+  try {
+    await assert.rejects(unycast.mirror(airplay, stream, { targetDelayMs: 5000 }), {
+      code: 'InvalidSource',
+    });
+    await assert.rejects(
+      unycast.mirror(airplay, stream, { transport: 'streaming', airplayCredentials: 'x' }),
+      { code: 'PairingRequired' },
+    );
+  } finally {
+    stream.close();
+  }
   await assert.rejects(unycast.probeMedia({}), { code: 'InvalidEndpoint' });
   await assert.rejects(
     unycast.play(airplay, { url: 'file:///video', mimeType: 'video/mp4' }),

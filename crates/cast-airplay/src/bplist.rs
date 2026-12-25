@@ -32,6 +32,7 @@ impl Value {
         }
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> Option<&str> {
         match self {
             Value::Text(value) => Some(value),

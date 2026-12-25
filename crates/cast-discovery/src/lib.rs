@@ -173,25 +173,27 @@ fn airplay_from_service(service: &ResolvedService) -> Option<Device> {
     )?;
     // Video from a URL needs the Video (bit 0) and HTTP Live Streams (bit 4) features.
     // Unknown when the receiver does not announce its features.
-    let usable = if airplay2(service.get_property_val_str("srcvers")) {
-        Support::Unsupported
+    let features = service.get_property_val_str("features");
+    let (media, mirror) = if airplay2(service.get_property_val_str("srcvers")) {
+        (Support::Unsupported, airplay_mirroring_support(features))
     } else {
-        airplay_video_support(
-            service.get_property_val_str("features"),
-            service.get_property_val_str("pw"),
-        )
+        let video = airplay_video_support(features, service.get_property_val_str("pw"));
+        (video, video)
     };
     for endpoint in &mut device.endpoints {
         for capability in &mut endpoint.capabilities {
-            capability.support = usable;
+            capability.support = match capability.mode {
+                Mode::Mirror => mirror,
+                _ => media,
+            };
         }
     }
     Some(device)
 }
 
 /// AirPlay 2 receivers (Apple TV with tvOS 11+, Macs, TVs with AirPlay built in) announce a
-/// `srcvers` of 300 or more and require pairing, which this library does not do yet. AirPlay 1
-/// receivers (older Apple TVs, receiver apps) announce 220.x. Unknown version: not AirPlay 2.
+/// `srcvers` of 300 or more and require pairing: this library mirrors to them, but
+/// plays no video from a URL there. AirPlay 1 receivers (older Apple TVs, receiver apps) announce 220.x. Unknown version: not AirPlay 2.
 fn airplay2(srcvers: Option<&str>) -> bool {
     srcvers
         .and_then(|v| v.trim().split('.').next())
@@ -199,18 +201,28 @@ fn airplay2(srcvers: Option<&str>) -> bool {
         .is_some_and(|major| major >= 300)
 }
 
+/// Support for AirPlay 2 screen mirroring: announced (bit 7) and without Apple FairPlay (bit 14).
+fn airplay_mirroring_support(features: Option<&str>) -> Support {
+    let low = features.and_then(airplay_features);
+    if low.is_some_and(|low| low & (1 << 7) != 0 && low & (1 << 14) == 0) {
+        Support::Unknown
+    } else {
+        Support::Unsupported
+    }
+}
+
+/// Low word of the `features` record (`0x7F8AD0,0x38BCF46`).
+fn airplay_features(features: &str) -> Option<u64> {
+    let low = features.split(',').next()?.trim();
+    u64::from_str_radix(low.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+}
+
 /// Support for AirPlay video from a URL, from the `features` and `pw` TXT records.
 fn airplay_video_support(features: Option<&str>, password: Option<&str>) -> Support {
     // A password (`pw=true`) does not settle it: receiver apps keep accepting video from a URL
     // and protect only mirroring. The play attempt decides.
     let _ = password;
-    let Some(low) = features.and_then(|f| f.split(',').next()).and_then(|f| {
-        u64::from_str_radix(
-            f.trim().trim_start_matches("0x").trim_start_matches("0X"),
-            16,
-        )
-        .ok()
-    }) else {
+    let Some(low) = features.and_then(airplay_features) else {
         return Support::Unknown;
     };
     if low & 0b1 != 0 && low & 0b1_0000 != 0 {
@@ -321,6 +333,19 @@ mod tests {
         assert!(!airplay2(Some("220.68")));
         assert!(!airplay2(None));
         assert!(!airplay2(Some("x")));
+    }
+
+    #[test]
+    fn offers_mirroring_to_airplay2_receivers_without_fairplay() {
+        let f = airplay_mirroring_support;
+        assert_eq!(f(Some("0x7F8AD0,0x38BCF46")), Support::Unknown, "Samsung");
+        assert_eq!(f(Some("0x5A7FFFF7,0x1E")), Support::Unsupported, "FairPlay");
+        assert_eq!(
+            f(Some("0x445F8A00,0x1C340")),
+            Support::Unsupported,
+            "speaker"
+        );
+        assert_eq!(f(None), Support::Unsupported);
     }
 
     #[test]

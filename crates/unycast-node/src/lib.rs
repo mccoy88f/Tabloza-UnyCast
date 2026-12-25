@@ -217,7 +217,7 @@ impl NodeStream {
         self.stream.take_keyframe_request()
     }
 
-    /// Show the stream on the selected receiver (Google Cast).
+    /// Show the stream on the selected receiver (Google Cast, AirPlay).
     #[napi]
     pub async fn mirror(
         &self,
@@ -225,6 +225,7 @@ impl NodeStream {
         replace_running_app: bool,
         transport: String,
         airplay_credentials: Option<String>,
+        target_delay_ms: Option<u32>,
     ) -> Result<NodeSession> {
         let transport = match transport.as_str() {
             "auto" => unycast::Transport::Auto,
@@ -244,6 +245,7 @@ impl NodeStream {
                 replace_running_app,
                 transport,
                 airplay_credentials,
+                target_delay_ms,
             };
             let session = unycast::mirror_with(&endpoint, &stream, options).map_err(cast_error)?;
             Ok(NodeSession {

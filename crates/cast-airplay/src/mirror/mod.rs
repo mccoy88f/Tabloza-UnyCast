@@ -57,26 +57,6 @@ pub fn supported_by(features: u64) -> bool {
     features & FEATURE_SCREEN != 0 && features & FEATURE_FAIRPLAY == 0
 }
 
-/// Ask the receiver, without pairing, whether it takes this kind of mirroring: it must be an
-/// AirPlay 2 receiver with screen mirroring and no FairPlay. `None` when it does not say.
-pub fn offered(address: SocketAddr) -> Result<Option<bool>, CastError> {
-    let mut connection = Connection::open(address)?;
-    let Ok(response) = connection.request("GET", "/info", &new_session_id()?, None, &[]) else {
-        return Ok(None);
-    };
-    let Some(info) = bplist::decode(&response.raw).filter(|_| response.status == 200) else {
-        return Ok(None);
-    };
-    let Some(features) = features(&info) else {
-        return Ok(None);
-    };
-    let major = info
-        .get("sourceVersion")
-        .and_then(Value::text)
-        .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
-    Ok(major.map(|major| major >= 300 && supported_by(features)))
-}
-
 fn features(info: &Value) -> Option<u64> {
     match info.get("features")? {
         Value::Int(value) => Some(*value),

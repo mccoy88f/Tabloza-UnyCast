@@ -88,7 +88,36 @@ Con l'HLS il ricevitore parte `start_behind` segmenti dietro la diretta (`EXT-X-
 
 `play` e `mirror` funzionano anche sugli endpoint AirPlay che accettano video da URL senza abbinamento (Apple TV meno recenti, app ricevitore come quelle per Android TV). La libreria usa l'API HTTP di AirPlay: `POST /play` con l'URL, `GET /playback-info` per lo stato e `POST /stop`, su una sola connessione tenuta aperta per tutta la riproduzione, perché alcuni ricevitori fermano il video quando il mittente si scollega. Per il live `mirror` passa la playlist HLS con partenza un segmento dietro la diretta: con segmenti da 0,5 s (keyframe ogni 0,5 s) il ritardo misurato è di circa 2 s.
 
-I ricevitori che richiedono l'abbinamento (AirPlay 2, Apple TV recenti) rispondono 403 o 470: la libreria restituisce `ReceiverRejected`. La discovery legge `features` dal record TXT e segna come non supportati i ricevitori senza video/HLS; `pw=true` non basta a escluderli, perché le app ricevitore proteggono con il PIN solo la duplicazione. Abbinamento e sessione AirPlay 2 sono in lavorazione nel ramo `airplay2-session`. La duplicazione dello schermo AirPlay richiede FairPlay di Apple e non è disponibile.
+La discovery legge `features` dal record TXT e segna come non supportati i ricevitori senza video/HLS; `pw=true` non basta a escluderli, perché le app ricevitore proteggono con il PIN solo la duplicazione.
+
+### TV con AirPlay 2 (Samsung, LG, TCL e altre)
+
+Le TV con AirPlay integrato non accettano il video da URL, ma quelle che annunciano la duplicazione dello schermo senza FairPlay di Apple la ricevono da `mirror`, con lo stesso `Stream`: la discovery indica `Mirror` da provare e `Media` non supportato. Apple TV e Mac richiedono FairPlay: non supportati.
+
+**Stato: provato solo con il ricevitore simulato dei test, non ancora su una TV vera.**
+
+Di solito la TV chiede un codice. L'abbinamento si fa una volta e restituisce credenziali da conservare come una password, perché contengono una chiave privata:
+
+```rust,no_run
+use unycast::{CastError, CastOptions, Endpoint, Session, Stream};
+
+fn pair(endpoint: &Endpoint, ask_user: impl Fn() -> String) -> Result<String, CastError> {
+    let pairing = unycast::airplay_pair_start(endpoint)?; // la TV mostra il codice
+    Ok(pairing.finish(&ask_user())?.encode())
+}
+
+fn show_on_tv(endpoint: &Endpoint, stream: &Stream, saved: String) -> Result<Session, CastError> {
+    let options = CastOptions { airplay_credentials: Some(saved), ..CastOptions::default() };
+    unycast::mirror_with(endpoint, stream, options)
+}
+```
+
+- `PairingRequired`: mancano le credenziali o la TV non le riconosce più. Ripeti l'abbinamento. Sulle Samsung imposta «Richiedi codice» su «Solo la prima volta»: con «Ogni volta» la TV può rifiutare le credenziali salvate.
+- Non serve `wait_ready`: la duplicazione non usa i segmenti HLS. All'avvio `take_keyframe_request()` diventa vero e l'host deve produrre un keyframe con SPS e PPS.
+- **Firewall**: la TV legge l'orologio del mittente via UDP. L'ingresso UDP deve essere consentito all'applicazione; la libreria prova prima le porte 7880–7889. Se entro 10 secondi la TV non ci riesce, `status` restituisce `NetworkUnreachable`.
+- `target_delay_ms` (da 50 a 2000, 250 predefinito) è il tempo fra cattura e riproduzione. Aumentalo se la TV perde immagini o audio.
+- L'audio AAC viene convertito in ALAC a 44,1 kHz; mono e stereo soltanto. La libreria non cambia il volume della TV.
+- `Transport::Streaming` forza la duplicazione, `Transport::Hls` il video da URL.
 
 ## Discovery e disponibilità
 
@@ -96,7 +125,7 @@ I ricevitori che richiedono l'abbinamento (AirPlay 2, Apple TV recenti) rispondo
 |---|---|---|
 | Google Cast | mDNS IPv4 | Default Media Receiver, file multimediali HTTP(S). |
 | DLNA | SSDP IPv4 | MediaRenderer con AVTransport e descrittore HTTP su IPv4 locale. |
-| AirPlay | mDNS IPv4 | Video da URL e HLS live su ricevitori senza abbinamento; nessuna duplicazione dello schermo. |
+| AirPlay | mDNS IPv4 | Video da URL e HLS live su ricevitori AirPlay 1; duplicazione dello schermo su TV AirPlay 2 senza FairPlay. |
 
 L'unione degli endpoint per IPv4 condiviso è un'euristica uno a uno valida nello snapshot. Gli endpoint con corrispondenze ambigue rimangono in voci distinte. Tratta gli ID come identificatori opachi e ricontrolla la presenza dell'endpoint prima di iniziare. Per ogni scansione, considera autorevoli le sparizioni solo per i protocolli che hanno risposto senza errori. Il monitor ripete scansioni periodiche. Gli aggiornamenti seguono la frequenza e la durata configurate.
 
@@ -109,8 +138,11 @@ cargo run --locked -p cast-cli -- discover --json --protocol all
 cargo run --locked -p cast-cli -- media probe 'ENDPOINT_ID' --json
 cargo run --locked -p cast-cli -- media play 'ENDPOINT_ID' 'https://example.org/demo.mp4' --mime video/mp4 --duration 15 --json
 cargo run --locked -p cast-cli -- media status 'ENDPOINT_ID' --json
-cargo run --locked -p cast-cli -- stream 'ENDPOINT_ID' video.h264 audio.aac --duration 60 [--replace] [--live 25] --json
+cargo run --locked -p cast-cli -- stream 'ENDPOINT_ID' video.h264 audio.aac --duration 60 [--replace] [--live 25] [--delay-ms 250] --json
+cargo run --locked -p cast-cli -- airplay pair 'ENDPOINT_ID' --json
 ```
+
+`airplay pair` chiede il codice mostrato sulla TV e stampa le credenziali; `stream` le legge dalla variabile d'ambiente `UNYCAST_AIRPLAY_CREDENTIALS`.
 
 `stream` ripete in loop i file (o, con `--live FPS`, li legge mentre un encoder li scrive, ad esempio due named pipe di ffmpeg) e li trasmette; con `local` al posto dell'ID serve solo il flusso e ne stampa l'URL. File di prova:
 

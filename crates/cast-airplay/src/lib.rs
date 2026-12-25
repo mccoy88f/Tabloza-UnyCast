@@ -265,16 +265,19 @@ impl Connection {
         } else {
             ("HTTP/1.1", USER_AGENT)
         };
-        self.cseq += 1;
         let mut head = format!(
-            "{method} {path} {protocol}\r\nCSeq: {}\r\nUser-Agent: {agent}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
-            self.cseq,
+            "{method} {path} {protocol}\r\nUser-Agent: {agent}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
             cast_core::SENDER_NAME,
             device_id(),
             content.len()
         );
         if !content_type.is_empty() {
             head.push_str(&format!("Content-Type: {content_type}\r\n"));
+        }
+        // AirPlay 1 receivers get plain HTTP, as before AirPlay 2 support.
+        if self.secure.is_some() || path.starts_with("/pair") {
+            self.cseq += 1;
+            head.push_str(&format!("CSeq: {}\r\n", self.cseq));
         }
         if let Some(rtsp) = &self.rtsp {
             head.push_str(&format!(
