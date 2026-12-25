@@ -39,12 +39,14 @@ pub async fn play(
     url: String,
     mime_type: String,
     replace_running_app: Option<bool>,
+    airplay_credentials: Option<String>,
 ) -> Result<NodeSession> {
     let endpoint = parse_endpoint(endpoint)?;
     let source = MediaSource::new(&url, &mime_type).map_err(cast_error)?;
     blocking(move || {
         let options = CastOptions {
             replace_running_app: replace_running_app.unwrap_or(false),
+            airplay_credentials,
             ..CastOptions::default()
         };
         let session = unycast::play_with(&endpoint, &source, options).map_err(cast_error)?;
@@ -55,6 +57,43 @@ pub async fn play(
         })
     })
     .await
+}
+
+/// Ask an AirPlay receiver to show its pairing PIN on screen. Call `finish(pin)` on the
+/// result with the code read on the TV.
+#[napi(js_name = "airplayPairStart")]
+pub async fn airplay_pair_start(endpoint: Value) -> Result<NodePinPairing> {
+    let endpoint = parse_endpoint(endpoint)?;
+    blocking(move || {
+        let pairing = unycast::airplay_pair_start(&endpoint).map_err(cast_error)?;
+        Ok(NodePinPairing {
+            pairing: Arc::new(Mutex::new(Some(pairing))),
+        })
+    })
+    .await
+}
+
+#[napi(js_name = "AirPlayPinPairing")]
+pub struct NodePinPairing {
+    pairing: Arc<Mutex<Option<unycast::AirPlayPinPairing>>>,
+}
+
+#[napi]
+impl NodePinPairing {
+    /// Complete the pairing. Returns credentials to store securely and pass to `play`/`mirror`.
+    #[napi]
+    pub async fn finish(&self, pin: String) -> Result<String> {
+        let pairing = self.pairing.clone();
+        blocking(move || {
+            let pending = pairing
+                .lock()
+                .map_err(|_| error("Internal", "pairing lock"))?
+                .take()
+                .ok_or_else(|| error("InvalidSource", "pairing already finished"))?;
+            Ok(pending.finish(&pin).map_err(cast_error)?.encode())
+        })
+        .await
+    }
 }
 
 #[napi(js_name = "Session")]
@@ -185,6 +224,7 @@ impl NodeStream {
         endpoint: Value,
         replace_running_app: bool,
         transport: String,
+        airplay_credentials: Option<String>,
     ) -> Result<NodeSession> {
         let transport = match transport.as_str() {
             "auto" => unycast::Transport::Auto,
@@ -203,6 +243,7 @@ impl NodeStream {
             let options = CastOptions {
                 replace_running_app,
                 transport,
+                airplay_credentials,
             };
             let session = unycast::mirror_with(&endpoint, &stream, options).map_err(cast_error)?;
             Ok(NodeSession {

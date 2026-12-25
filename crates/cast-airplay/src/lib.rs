@@ -1,10 +1,19 @@
-//! AirPlay video from a URL (`POST /play`), the HTTP API of AirPlay receivers that accept
-//! media without pairing: older Apple TVs and many receiver apps (e.g. on Android TV).
-//! Receivers that require pairing (AirPlay 2, current Apple TVs) answer 403/470 and are
-//! reported as `ReceiverRejected`. Screen mirroring needs Apple FairPlay and is not provided.
+//! AirPlay video from a URL (`POST /play`), the HTTP API of AirPlay receivers: older Apple TVs
+//! and many receiver apps (e.g. on Android TV). Receivers with access control answer 403/470:
+//! the provider tries transient pairing (no PIN) and, with saved `Credentials`, pair-verify.
+//! Receivers that want a PIN report `PairingRequired`: `pair_start` shows the code on the TV,
+//! `pair_finish` turns it into credentials to keep. Screen mirroring needs Apple FairPlay and
+//! is not provided.
 //!
 //! One HTTP/1.1 connection is kept open for the whole playback, as Apple senders do: some
 //! receivers stop the video when the sender's connection closes.
+
+mod bplist;
+mod hap;
+mod pairing;
+mod secure;
+
+pub use hap::Credentials;
 
 use cast_core::{CastError, ErrorCode, PlaybackState, StopOutcome, parse_media_url};
 use std::io::{Read, Write};
@@ -16,10 +25,15 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY: usize = 64 * 1024;
 const USER_AGENT: &str = "MediaControl/1.0";
 
-/// Check that the receiver answers the AirPlay video API.
-pub fn probe(address: SocketAddr) -> Result<(), CastError> {
+/// Check that the receiver answers the AirPlay video API (pairing first if it asks for it).
+pub fn probe(address: SocketAddr, credentials: Option<&Credentials>) -> Result<(), CastError> {
+    let session = new_session_id()?;
     let mut connection = Connection::open(address)?;
-    let response = connection.request("GET", "/playback-info", &new_session_id()?, None)?;
+    let mut response = connection.request("GET", "/playback-info", &session, None, &[])?;
+    if matches!(response.status, 403 | 470) {
+        connection = Connection::authenticated(address, credentials)?;
+        response = connection.request("GET", "/playback-info", &session, None, &[])?;
+    }
     if response.status == 200 {
         Ok(())
     } else {
@@ -28,13 +42,44 @@ pub fn probe(address: SocketAddr) -> Result<(), CastError> {
 }
 
 /// Play a media URL (file or HLS playlist) on the receiver. The receiver fetches it directly.
+/// AirPlay 1 receivers take it as is; receivers that answer 403/470 (AirPlay 2) are paired
+/// first with transient pairing, when they allow it without a PIN.
 pub fn play(
     address: SocketAddr,
     media_url: &str,
     start_position: f64,
+    credentials: Option<&Credentials>,
 ) -> Result<Playback, CastError> {
     let url = parse_media_url(media_url)?;
     let session = new_session_id()?;
+    // With saved credentials the session is verified and encrypted from the start, as Apple
+    // senders do; the request carries the binary plist that paired receivers expect.
+    if std::env::var_os("UNYCAST_AIRPLAY_AP2").is_some() {
+        return experiment::play_ap2(address, url.as_str(), start_position, credentials);
+    }
+    if let Some(saved) = credentials {
+        let mut connection = Connection::authenticated(address, Some(saved))?;
+        let plist = bplist::dictionary(&[
+            ("Content-Location", bplist::Value::Text(url.as_str())),
+            ("Start-Position", bplist::Value::Real(start_position)),
+            ("X-Apple-Session-ID", bplist::Value::Text(&session)),
+        ]);
+        expect_ok(connection.request(
+            "POST",
+            "/play",
+            &session,
+            Some(("application/x-apple-binary-plist", &plist)),
+            &[],
+        )?)?;
+        return Ok(Playback {
+            address,
+            session,
+            paired: true,
+            credentials: credentials.cloned(),
+            connection: Mutex::new(Some(connection)),
+            stopped: None,
+        });
+    }
     let mut connection = Connection::open(address)?;
     let body = format!(
         "Content-Location: {}\nStart-Position: {start_position}\n",
@@ -45,13 +90,42 @@ pub fn play(
         "/play",
         &session,
         Some(("text/parameters", body.as_bytes())),
+        &[],
     )?;
-    if response.status != 200 {
-        return Err(status_error(response.status));
-    }
+    let plist = bplist::dictionary(&[
+        ("Content-Location", bplist::Value::Text(url.as_str())),
+        ("Start-Position", bplist::Value::Real(start_position)),
+        ("X-Apple-Session-ID", bplist::Value::Text(&session)),
+    ]);
+    let binary = Some(("application/x-apple-binary-plist", plist.as_slice()));
+    let paired = match response.status {
+        200 => false,
+        // Newer receivers (macOS, AirPlay 2) refuse the text body but take a binary plist.
+        400 => {
+            let response = connection.request("POST", "/play", &session, binary, &[])?;
+            match response.status {
+                200 => false,
+                403 | 470 => {
+                    connection = Connection::authenticated(address, credentials)?;
+                    expect_ok(connection.request("POST", "/play", &session, binary, &[])?)?;
+                    true
+                }
+                status => return Err(status_error(status)),
+            }
+        }
+        // Access control: pair (transient, no PIN) and send the binary plist on the encrypted channel.
+        403 | 470 => {
+            connection = Connection::authenticated(address, credentials)?;
+            expect_ok(connection.request("POST", "/play", &session, binary, &[])?)?;
+            true
+        }
+        status => return Err(status_error(status)),
+    };
     Ok(Playback {
         address,
         session,
+        paired,
+        credentials: credentials.cloned(),
         connection: Mutex::new(Some(connection)),
         stopped: None,
     })
@@ -60,11 +134,18 @@ pub fn play(
 pub struct Playback {
     address: SocketAddr,
     session: String,
+    paired: bool,
+    credentials: Option<Credentials>,
     connection: Mutex<Option<Connection>>,
     stopped: Option<StopOutcome>,
 }
 
 impl Playback {
+    /// True when the receiver required pairing (AirPlay 2) and the session is encrypted.
+    pub fn paired(&self) -> bool {
+        self.paired
+    }
+
     pub fn status(&self) -> Result<PlaybackState, CastError> {
         if let Some(outcome) = self.stopped {
             return Ok(match outcome {
@@ -98,7 +179,8 @@ impl Playback {
         Ok(outcome)
     }
 
-    /// Requests go on the playback's own connection; it is reopened once if the receiver closed it.
+    /// Requests go on the playback's own connection; it is reopened (and paired again) once if
+    /// the receiver closed it.
     fn request(
         &self,
         method: &str,
@@ -107,12 +189,16 @@ impl Playback {
     ) -> Result<Response, CastError> {
         let mut guard = self.connection.lock().map_err(|_| internal())?;
         if let Some(connection) = guard.as_mut()
-            && let Ok(response) = connection.request(method, path, &self.session, body)
+            && let Ok(response) = connection.request(method, path, &self.session, body, &[])
         {
             return Ok(response);
         }
-        let mut connection = Connection::open(self.address)?;
-        let response = connection.request(method, path, &self.session, body)?;
+        let mut connection = if self.paired {
+            Connection::authenticated(self.address, self.credentials.as_ref())?
+        } else {
+            Connection::open(self.address)?
+        };
+        let response = connection.request(method, path, &self.session, body, &[])?;
         *guard = Some(connection);
         Ok(response)
     }
@@ -120,11 +206,20 @@ impl Playback {
 
 struct Connection {
     socket: TcpStream,
+    secure: Option<secure::Secure>,
+    inbox: Vec<u8>,
+    /// Pair-verify secret, for the event channel of an AirPlay 2 session.
+    shared: Option<Vec<u8>>,
+    /// RTSP `Session` header from an AirPlay 2 SETUP, repeated on later requests.
+    rtsp_session: Option<String>,
+    cseq: u32,
 }
 
 struct Response {
+    head: String,
     status: u16,
     body: String,
+    raw: Vec<u8>,
 }
 
 impl Connection {
@@ -142,7 +237,14 @@ impl Connection {
         socket
             .set_write_timeout(Some(TIMEOUT))
             .map_err(|_| unreachable())?;
-        Ok(Self { socket })
+        Ok(Self {
+            socket,
+            secure: None,
+            inbox: Vec::new(),
+            shared: None,
+            rtsp_session: None,
+            cseq: 0,
+        })
     }
 
     fn request(
@@ -151,10 +253,20 @@ impl Connection {
         path: &str,
         session: &str,
         body: Option<(&str, &[u8])>,
+        headers: &[(&str, &str)],
     ) -> Result<Response, CastError> {
         let (content_type, content) = body.unwrap_or(("", b""));
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nUser-Agent: {USER_AGENT}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
+            "{method} {path} {}\r\nCSeq: {}\r\nUser-Agent: {USER_AGENT}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
+            if path.starts_with("rtsp://") {
+                "RTSP/1.0"
+            } else {
+                "HTTP/1.1"
+            },
+            {
+                self.cseq += 1;
+                self.cseq
+            },
             cast_core::SENDER_NAME,
             device_id(),
             content.len()
@@ -162,28 +274,59 @@ impl Connection {
         if !content_type.is_empty() {
             head.push_str(&format!("Content-Type: {content_type}\r\n"));
         }
+        if let Some(rtsp_session) = &self.rtsp_session {
+            head.push_str(&format!("Session: {rtsp_session}\r\n"));
+        }
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
         head.push_str("\r\n");
-        self.socket
-            .write_all(head.as_bytes())
-            .map_err(|_| unreachable())?;
-        self.socket.write_all(content).map_err(|_| unreachable())?;
-        self.read_response()
+        let mut message = head.into_bytes();
+        message.extend_from_slice(content);
+        let wire = match self.secure.as_mut() {
+            Some(secure) => secure.seal(&message),
+            None => message,
+        };
+        self.socket.write_all(&wire).map_err(|_| unreachable())?;
+        let response = self.read_response()?;
+        if std::env::var_os("UNYCAST_DEBUG").is_some() && !path.starts_with("/pair") {
+            eprintln!(
+                "[airplay] {method} {path} -> {} {}",
+                response.status,
+                &response.body.chars().take(300).collect::<String>()
+            );
+        }
+        Ok(response)
+    }
+
+    /// Bring more plaintext into the inbox (decrypting when the channel is secured).
+    fn fill(&mut self) -> Result<(), CastError> {
+        let mut chunk = [0u8; 4096];
+        let read = self.socket.read(&mut chunk).map_err(|_| unreachable())?;
+        if read == 0 {
+            return Err(unreachable());
+        }
+        match self.secure.as_mut() {
+            Some(secure) => {
+                let plain = secure.open(&chunk[..read]).ok_or_else(rejected)?;
+                self.inbox.extend_from_slice(&plain);
+            }
+            None => self.inbox.extend_from_slice(&chunk[..read]),
+        }
+        Ok(())
     }
 
     fn read_response(&mut self) -> Result<Response, CastError> {
-        let mut buffer = Vec::with_capacity(1024);
-        let mut byte = [0u8; 1];
-        // Headers byte by byte: some receivers send no Content-Length and keep the connection.
-        while !buffer.ends_with(b"\r\n\r\n") {
-            match self.socket.read(&mut byte) {
-                Ok(0) | Err(_) => return Err(unreachable()),
-                Ok(_) => buffer.push(byte[0]),
+        let end = loop {
+            if let Some(position) = self.inbox.windows(4).position(|w| w == b"\r\n\r\n") {
+                break position + 4;
             }
-            if buffer.len() > 16 * 1024 {
+            if self.inbox.len() > 16 * 1024 {
                 return Err(rejected());
             }
-        }
-        let head = String::from_utf8_lossy(&buffer);
+            self.fill()?;
+        };
+        let head = String::from_utf8_lossy(&self.inbox[..end]).into_owned();
         let status = head
             .lines()
             .next()
@@ -199,14 +342,254 @@ impl Connection {
         if length > MAX_BODY {
             return Err(rejected());
         }
-        let mut body = vec![0u8; length];
-        self.socket
-            .read_exact(&mut body)
-            .map_err(|_| unreachable())?;
+        while self.inbox.len() < end + length {
+            self.fill()?;
+        }
+        let raw: Vec<u8> = self.inbox[end..end + length].to_vec();
+        self.inbox.drain(..end + length);
         Ok(Response {
+            head: head.clone(),
             status,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body: String::from_utf8_lossy(&raw).into_owned(),
+            raw,
         })
+    }
+
+    /// A connection ready for commands on a receiver with access control: pair-verify with
+    /// saved credentials, otherwise transient pairing.
+    fn authenticated(
+        address: SocketAddr,
+        credentials: Option<&Credentials>,
+    ) -> Result<Self, CastError> {
+        let mut connection = Connection::open(address)?;
+        match credentials {
+            Some(credentials) => connection.pair_verify(credentials)?,
+            None => connection.pair_transient()?,
+        }
+        Ok(connection)
+    }
+
+    fn pairing_request(
+        &mut self,
+        path: &str,
+        hkp: &str,
+        body: &[u8],
+    ) -> Result<Response, CastError> {
+        let response = self.request(
+            "POST",
+            path,
+            "",
+            Some(("application/octet-stream", body)),
+            &[("X-Apple-HKP", hkp)],
+        )?;
+        debug_pairing(path, &response);
+        Ok(response)
+    }
+
+    /// Pair-setup M1/M2: returns the receiver's salt and SRP public key.
+    fn srp_begin(&mut self, hkp: &str, transient: bool) -> Result<(Vec<u8>, Vec<u8>), CastError> {
+        use pairing::tlv;
+        let m1 = if transient {
+            tlv::encode(&[
+                (tlv::METHOD, &[0]),
+                (tlv::STATE, &[1]),
+                (tlv::FLAGS, &[0x10]),
+            ])
+        } else {
+            tlv::encode(&[(tlv::METHOD, &[0]), (tlv::STATE, &[1])])
+        };
+        let m2 = self.pairing_request("/pair-setup", hkp, &m1)?;
+        if m2.status != 200 || tlv::get(&m2.raw, tlv::ERROR).is_some() {
+            return Err(if transient {
+                pin_required()
+            } else {
+                pairing_failed()
+            });
+        }
+        let salt = tlv::get(&m2.raw, tlv::SALT).ok_or_else(pairing_failed)?;
+        let server_public = tlv::get(&m2.raw, tlv::PUBLIC_KEY).ok_or_else(pairing_failed)?;
+        Ok((salt, server_public))
+    }
+
+    /// Pair-setup M3/M4 with the code: returns the session key.
+    fn srp_prove(
+        &mut self,
+        hkp: &str,
+        transient: bool,
+        salt: &[u8],
+        server_public: &[u8],
+        pin: &[u8],
+    ) -> Result<Vec<u8>, CastError> {
+        use pairing::tlv;
+        let client = pairing::SrpClient::new().ok_or_else(internal)?;
+        let proof = client
+            .prove(salt, server_public, pin)
+            .ok_or_else(pairing_failed)?;
+        let m3 = tlv::encode(&[
+            (tlv::STATE, &[3]),
+            (tlv::PUBLIC_KEY, &client.public),
+            (tlv::PROOF, &proof.proof),
+        ]);
+        let m4 = self.pairing_request("/pair-setup", hkp, &m3)?;
+        if m4.status != 200 || tlv::get(&m4.raw, tlv::ERROR).is_some() {
+            return Err(if transient {
+                pin_required()
+            } else {
+                wrong_pin()
+            });
+        }
+        let server_proof = tlv::get(&m4.raw, tlv::PROOF).ok_or_else(pairing_failed)?;
+        if !proof.verify_server(&server_proof) {
+            return Err(pairing_failed());
+        }
+        Ok(proof.session_key)
+    }
+
+    /// Transient pair-setup (no PIN shown, fixed code 3939), then encrypt the connection.
+    fn pair_transient(&mut self) -> Result<(), CastError> {
+        let (salt, server_public) = self.srp_begin("4", true)?;
+        let key = self.srp_prove("4", true, &salt, &server_public, pairing::TRANSIENT_PIN)?;
+        self.secure = Some(secure::Secure::new(&key).ok_or_else(internal)?);
+        self.shared = Some(key);
+        Ok(())
+    }
+
+    /// Rest of pair-setup with the PIN shown on the TV (M3–M6).
+    fn pair_pin(
+        &mut self,
+        salt: &[u8],
+        server_public: &[u8],
+        pin: &str,
+    ) -> Result<Credentials, CastError> {
+        use pairing::tlv;
+        let key = self.srp_prove("3", false, salt, server_public, pin.as_bytes())?;
+        let id = new_session_id()?;
+        let (exchange, m5) = hap::Exchange::new(&key, &id).ok_or_else(internal)?;
+        let m6 = self.pairing_request("/pair-setup", "3", &m5)?;
+        if m6.status != 200 || tlv::get(&m6.raw, tlv::ERROR).is_some() {
+            return Err(pairing_failed());
+        }
+        exchange.finish(&m6.raw).ok_or_else(pairing_failed)
+    }
+
+    /// Pair-verify with saved credentials, then encrypt the connection.
+    fn pair_verify(&mut self, credentials: &Credentials) -> Result<(), CastError> {
+        use pairing::tlv;
+        let (verify, m1) = hap::Verify::new().ok_or_else(internal)?;
+        let m2 = self.pairing_request("/pair-verify", "3", &m1)?;
+        if m2.status != 200 || tlv::get(&m2.raw, tlv::ERROR).is_some() {
+            return Err(credentials_refused());
+        }
+        let (m3, shared) = verify
+            .respond(credentials, &m2.raw)
+            .ok_or_else(credentials_refused)?;
+        let m4 = self.pairing_request("/pair-verify", "3", &m3)?;
+        if m4.status != 200 || tlv::get(&m4.raw, tlv::ERROR).is_some() {
+            return Err(credentials_refused());
+        }
+        self.secure = Some(secure::Secure::new(&shared).ok_or_else(internal)?);
+        self.shared = Some(shared);
+        Ok(())
+    }
+}
+
+/// A PIN pairing in progress: the receiver shows the code; `finish` completes it on the same
+/// connection (receivers tie the code to the connection that asked for it).
+pub struct PinPairing {
+    connection: Connection,
+    salt: Vec<u8>,
+    server_public: Vec<u8>,
+}
+
+/// Ask the receiver to show a pairing PIN on screen.
+pub fn pair_start(address: SocketAddr) -> Result<PinPairing, CastError> {
+    let mut connection = Connection::open(address)?;
+    let session = new_session_id()?;
+    let response = connection.request("POST", "/pair-pin-start", &session, None, &[])?;
+    debug_pairing("/pair-pin-start", &response);
+    match response.status {
+        // Pair-setup M1 right away: the receiver shows (or refreshes) the code at this step.
+        200 => {
+            let (salt, server_public) = connection.srp_begin("3", false)?;
+            Ok(PinPairing {
+                connection,
+                salt,
+                server_public,
+            })
+        }
+        404 | 501 => Err(CastError {
+            code: ErrorCode::UnsupportedMode,
+            message: "Il ricevitore AirPlay non mostra un PIN per l'abbinamento.",
+        }),
+        status => Err(status_error(status)),
+    }
+}
+
+impl PinPairing {
+    /// Complete the pairing with the PIN read on the TV. Keep the result
+    /// (`Credentials::encode`) and pass it to `play`/`probe` from now on: the PIN is needed only
+    /// once per receiver.
+    pub fn finish(mut self, pin: &str) -> Result<Credentials, CastError> {
+        let pin = pin.trim();
+        if pin.is_empty() || pin.len() > 16 || !pin.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(wrong_pin());
+        }
+        self.connection
+            .pair_pin(&self.salt, &self.server_public, pin)
+    }
+}
+
+/// Pairing trace on stderr when `UNYCAST_DEBUG` is set.
+fn debug_pairing(step: &str, response: &Response) {
+    if std::env::var_os("UNYCAST_DEBUG").is_some() {
+        use pairing::tlv;
+        let field = |kind| tlv::get(&response.raw, kind).map(|v| v.len());
+        eprintln!(
+            "[airplay] {step}: HTTP {} state={:?} error={:?} salt={:?} pk={:?} proof={:?} enc={:?}",
+            response.status,
+            tlv::get(&response.raw, tlv::STATE),
+            tlv::get(&response.raw, tlv::ERROR),
+            field(tlv::SALT),
+            field(tlv::PUBLIC_KEY),
+            field(tlv::PROOF),
+            field(tlv::ENCRYPTED),
+        );
+    }
+}
+
+fn expect_ok(response: Response) -> Result<(), CastError> {
+    if response.status == 200 {
+        Ok(())
+    } else {
+        Err(status_error(response.status))
+    }
+}
+
+fn pin_required() -> CastError {
+    CastError {
+        code: ErrorCode::PairingRequired,
+        message: "Il ricevitore AirPlay chiede un PIN: abbinalo una volta con il codice mostrato sulla TV.",
+    }
+}
+
+fn credentials_refused() -> CastError {
+    CastError {
+        code: ErrorCode::PairingRequired,
+        message: "L'abbinamento AirPlay salvato non è più valido: ripeti l'abbinamento con il PIN.",
+    }
+}
+
+fn wrong_pin() -> CastError {
+    CastError {
+        code: ErrorCode::ReceiverRejected,
+        message: "PIN AirPlay errato: ripeti l'abbinamento con il codice mostrato sulla TV.",
+    }
+}
+
+fn pairing_failed() -> CastError {
+    CastError {
+        code: ErrorCode::ReceiverRejected,
+        message: "Il ricevitore AirPlay ha interrotto l'abbinamento.",
     }
 }
 
@@ -312,6 +695,8 @@ fn internal() -> CastError {
         message: "Errore interno del provider AirPlay.",
     }
 }
+
+mod experiment;
 
 #[cfg(test)]
 mod tests;

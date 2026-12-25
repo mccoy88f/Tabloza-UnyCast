@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast --help";
+const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast airplay pair ENDPOINT_ID --json   (chiede il PIN mostrato sulla TV)\n     unycast --help\n\nCredenziali AirPlay salvate: variabile d'ambiente UNYCAST_AIRPLAY_CREDENTIALS.";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn main() -> ExitCode {
@@ -30,6 +30,14 @@ fn main() -> ExitCode {
                 }
                 Some("all") => print_json(Ok(unycast::discover(DISCOVERY_TIMEOUT))),
                 _ => usage_error(),
+            }
+        }
+        [protocol, command, id, format]
+            if protocol == "airplay" && command == "pair" && format == "--json" =>
+        {
+            match id.to_str() {
+                Some(id) => print_json(airplay_pair(id)),
+                None => usage_error(),
             }
         }
         [media, probe, id, format]
@@ -393,6 +401,7 @@ fn stream_files(
         let options = unycast::CastOptions {
             replace_running_app: replace,
             transport,
+            airplay_credentials: airplay_credentials(),
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
         eprintln!("Trasmissione avviata su {}", endpoint.address);
@@ -541,6 +550,7 @@ fn stream_live(
         let options = unycast::CastOptions {
             replace_running_app: replace,
             transport,
+            airplay_credentials: airplay_credentials(),
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
         eprintln!("Trasmissione live avviata su {}", endpoint.address);
@@ -621,7 +631,11 @@ fn play_media(
     if signal.try_recv().is_ok() {
         return Ok(unycast::StopOutcome::AlreadyIdle);
     }
-    let mut session = unycast::play(&endpoint, &media)?;
+    let options = unycast::CastOptions {
+        airplay_credentials: airplay_credentials(),
+        ..Default::default()
+    };
+    let mut session = unycast::play_with(&endpoint, &media, options)?;
     let deadline = Instant::now() + duration;
     let mut last_status = None;
     let mut last_error = None;
@@ -700,4 +714,28 @@ fn print_json(result: Result<impl serde::Serialize, CastError>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Saved AirPlay credentials, from the environment so they stay out of the command line.
+fn airplay_credentials() -> Option<String> {
+    std::env::var("UNYCAST_AIRPLAY_CREDENTIALS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// PIN pairing: the TV shows a code, the user types it here, the credentials are printed.
+fn airplay_pair(id: &str) -> Result<serde_json::Value, unycast::CastError> {
+    let endpoint = find_endpoint(id)?;
+    let pairing = unycast::airplay_pair_start(&endpoint)?;
+    eprint!("PIN mostrato sulla TV: ");
+    let mut pin = String::new();
+    std::io::stdin()
+        .read_line(&mut pin)
+        .map_err(|_| unycast::CastError {
+            code: unycast::ErrorCode::InvalidSource,
+            message: "PIN non letto.",
+        })?;
+    let credentials = pairing.finish(&pin)?.encode();
+    eprintln!("Abbinamento riuscito. Salva le credenziali in UNYCAST_AIRPLAY_CREDENTIALS.");
+    Ok(serde_json::json!({ "credentials": credentials }))
 }

@@ -73,6 +73,9 @@ pub enum ErrorCode {
     InvalidSource,
     SessionConflict,
     ReceiverRejected,
+    /// The receiver wants a one-time PIN pairing (AirPlay): run the pairing, then retry with
+    /// the saved credentials.
+    PairingRequired,
     Internal,
 }
 

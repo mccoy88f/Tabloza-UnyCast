@@ -65,7 +65,7 @@ pub fn probe_media(endpoint: &Endpoint) -> Result<(), CastError> {
     match backend(endpoint)? {
         Backend::GoogleCast(address) => cast_google::probe(address),
         Backend::Dlna(url) => cast_dlna::probe(url).map(|_| ()),
-        Backend::AirPlay(address) => cast_airplay::probe(address),
+        Backend::AirPlay(address) => cast_airplay::probe(address, None),
     }
 }
 
@@ -82,13 +82,48 @@ pub enum Transport {
 }
 
 /// Options for starting a playback or a live stream.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CastOptions {
     /// Stop another app running on the receiver (Google Cast) instead of failing with
     /// `SessionConflict`. Set it only after the user confirmed.
     pub replace_running_app: bool,
     /// Transport for live streams on Google Cast.
     pub transport: Transport,
+    /// Saved AirPlay pairing (`airplay_pair_finish`) for receivers that require a PIN.
+    pub airplay_credentials: Option<String>,
+}
+
+fn airplay_credentials(
+    options: &CastOptions,
+) -> Result<Option<cast_airplay::Credentials>, CastError> {
+    match options.airplay_credentials.as_deref() {
+        None | Some("") => Ok(None),
+        Some(text) => cast_airplay::Credentials::decode(text)
+            .map(Some)
+            .ok_or(CastError {
+                code: ErrorCode::PairingRequired,
+                message: "Credenziali AirPlay non valide: ripeti l'abbinamento con il PIN.",
+            }),
+    }
+}
+
+pub use cast_airplay::PinPairing as AirPlayPinPairing;
+
+/// Ask an AirPlay receiver to show a pairing PIN on screen. Then call `finish` on the result
+/// with the code the user reads on the TV: it returns credentials to save (they contain a
+/// private key: store them like a password) and pass in `CastOptions::airplay_credentials`.
+pub fn airplay_pair_start(endpoint: &Endpoint) -> Result<AirPlayPinPairing, CastError> {
+    match backend(endpoint)? {
+        Backend::AirPlay(address) => cast_airplay::pair_start(address),
+        _ => Err(airplay_only()),
+    }
+}
+
+fn airplay_only() -> CastError {
+    CastError {
+        code: ErrorCode::UnsupportedMode,
+        message: "L'abbinamento con PIN riguarda solo AirPlay.",
+    }
 }
 
 /// Start playback on the exact endpoint selected by the host application.
@@ -114,7 +149,13 @@ pub fn play_with(
             media.mime_type(),
         )?),
         Backend::AirPlay(address) => {
-            Playback::AirPlay(cast_airplay::play(address, media.url(), 0.0)?)
+            let credentials = airplay_credentials(&options)?;
+            Playback::AirPlay(cast_airplay::play(
+                address,
+                media.url(),
+                0.0,
+                credentials.as_ref(),
+            )?)
         }
     };
     Ok(Session {
@@ -152,7 +193,7 @@ pub fn mirror_with(
     match backend(endpoint)? {
         Backend::GoogleCast(address) => {
             if options.transport != Transport::Hls {
-                match mirror_streaming(endpoint, address, stream, options) {
+                match mirror_streaming(endpoint, address, stream, &options) {
                     Ok(session) => return Ok(session),
                     Err(error)
                         if options.transport == Transport::Auto
@@ -331,7 +372,7 @@ fn mirror_streaming(
     endpoint: &Endpoint,
     address: SocketAddr,
     stream: &Stream,
-    options: CastOptions,
+    options: &CastOptions,
 ) -> Result<Session, CastError> {
     use cast_google::streaming::{AudioOffer, Offer, VideoOffer};
     let (sample_rate, channels) = stream.audio_format().unwrap_or((48_000, 2));

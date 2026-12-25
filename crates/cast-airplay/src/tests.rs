@@ -49,7 +49,7 @@ fn receiver(answers: Vec<(u16, &'static str)>) -> (SocketAddr, mpsc::Receiver<St
 #[test]
 fn plays_queries_and_stops_on_one_connection() {
     let (address, seen) = receiver(vec![(200, ""), (200, INFO_PLAYING), (200, "")]);
-    let mut playback = play(address, "http://192.168.1.10:8080/t/live.m3u8", 0.0).unwrap();
+    let mut playback = play(address, "http://192.168.1.10:8080/t/live.m3u8", 0.0, None).unwrap();
     let request = seen.recv().unwrap();
     assert!(request.starts_with("POST /play HTTP/1.1"));
     assert!(request.contains("Content-Location: http://192.168.1.10:8080/t/live.m3u8"));
@@ -62,12 +62,43 @@ fn plays_queries_and_stops_on_one_connection() {
 }
 
 #[test]
-fn reports_pairing_receivers_as_rejected() {
-    let (address, _seen) = receiver(vec![(403, "")]);
-    let error = play(address, "http://192.168.1.10/a.m3u8", 0.0)
+fn tries_transient_pairing_and_reports_receivers_that_want_a_pin() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        // First connection: AirPlay 1 /play refused. Second: pair-setup M1 answered with an error.
+        for reply in [
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+                .as_bytes()
+                .to_vec(),
+            {
+                let body = pairing::tlv::encode(&[
+                    (pairing::tlv::STATE, &[2]),
+                    (pairing::tlv::ERROR, &[2]),
+                ]);
+                let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len())
+                    .into_bytes();
+                r.extend(body);
+                r
+            },
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).unwrap();
+            tx.send(String::from_utf8_lossy(&buffer[..read]).into_owned())
+                .unwrap();
+            socket.write_all(&reply).unwrap();
+        }
+    });
+    let error = play(address, "http://192.168.1.10/a.m3u8", 0.0, None)
         .err()
         .unwrap();
-    assert_eq!(error.code, ErrorCode::ReceiverRejected);
+    assert_eq!(error.code, ErrorCode::PairingRequired);
+    assert!(rx.recv().unwrap().starts_with("POST /play"));
+    let pairing = rx.recv().unwrap();
+    assert!(pairing.starts_with("POST /pair-setup"));
+    assert!(pairing.contains("X-Apple-HKP: 4"));
 }
 
 #[test]

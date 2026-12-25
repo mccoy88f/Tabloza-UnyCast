@@ -105,6 +105,7 @@ name = "cast-airplay"
 version = "0.1.0"
 dependencies = [
  "cast-core",
+ "num-bigint",
  "ring",
 ]
 

@@ -9,4 +9,5 @@ repository.workspace = true
 
 [dependencies]
 cast-core = { path = "../cast-core" }
+num-bigint = "=0.4.8"
 ring = { version = "=0.17.14", default-features = false }
