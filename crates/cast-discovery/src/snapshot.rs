@@ -27,8 +27,8 @@ pub fn discover_all(timeout: Duration) -> DiscoverySnapshot {
     thread::scope(|scope| {
         let workers = [
             thread::Builder::new().spawn_scoped(scope, || discover_google_cast(timeout)),
-            thread::Builder::new().spawn_scoped(scope, || discover_dlna(timeout)),
             thread::Builder::new().spawn_scoped(scope, || discover_airplay(timeout)),
+            thread::Builder::new().spawn_scoped(scope, || discover_dlna(timeout)),
         ];
         let results = workers.map(|worker| {
             worker
@@ -46,7 +46,8 @@ pub fn discover_all(timeout: Duration) -> DiscoverySnapshot {
 fn snapshot(results: [Result<Vec<Device>, CastError>; 3]) -> DiscoverySnapshot {
     let mut errors = Vec::new();
     let mut devices = Vec::new();
-    for (protocol, result) in [Protocol::GoogleCast, Protocol::Dlna, Protocol::AirPlay]
+    // A grouped device keeps the first name and id: DLNA goes last, its search only gives an IP.
+    for (protocol, result) in [Protocol::GoogleCast, Protocol::AirPlay, Protocol::Dlna]
         .into_iter()
         .zip(results)
     {
@@ -118,7 +119,7 @@ mod tests {
         let port = match protocol {
             Protocol::GoogleCast => 8009,
             Protocol::Dlna => 8080,
-            _ => unreachable!(),
+            Protocol::AirPlay => 7000,
         };
         let endpoints = addresses
             .iter()
@@ -153,12 +154,23 @@ mod tests {
                 Protocol::GoogleCast,
                 &[2, 3],
             )]),
-            Ok(vec![dlna, other.clone()]),
             Ok(vec![]),
+            Ok(vec![dlna, other.clone()]),
         ]);
 
         assert_eq!(result.devices, vec![cast, other]);
         assert!(result.errors.is_empty());
+    }
+
+    #[test]
+    fn names_a_tv_found_over_airplay_and_dlna_after_airplay() {
+        let airplay = device("Samsung", Protocol::AirPlay, &[3]);
+        let dlna = device("DLNA 192.168.1.3", Protocol::Dlna, &[3]);
+        let result = snapshot([Ok(vec![]), Ok(vec![airplay]), Ok(vec![dlna])]);
+
+        assert_eq!(result.devices.len(), 1);
+        assert_eq!(result.devices[0].name, "Samsung");
+        assert_eq!(result.devices[0].endpoints.len(), 2);
     }
 
     #[test]
@@ -178,7 +190,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let expected = cast.iter().chain(&dlna).cloned().collect::<Vec<_>>();
 
-            assert_eq!(snapshot([Ok(cast), Ok(dlna), Ok(vec![])]).devices, expected);
+            assert_eq!(snapshot([Ok(cast), Ok(vec![]), Ok(dlna)]).devices, expected);
         }
     }
 
@@ -190,8 +202,8 @@ mod tests {
                 code: ErrorCode::DiscoveryDenied,
                 message: "Socket unavailable",
             }),
-            Ok(vec![dlna.clone()]),
             Ok(vec![]),
+            Ok(vec![dlna.clone()]),
         ]);
 
         assert_eq!(result.devices, vec![dlna]);
