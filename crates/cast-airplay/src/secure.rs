@@ -53,6 +53,13 @@ impl Secure {
         )
     }
 
+    /// The receiver's end of a channel, for tests.
+    #[cfg(test)]
+    pub fn reversed(mut self) -> Self {
+        std::mem::swap(&mut self.read, &mut self.write);
+        self
+    }
+
     fn with_keys(session_key: &[u8], salt: &[u8], write: &[u8], read: &[u8]) -> Option<Self> {
         let write = derive(session_key, salt, write)?;
         let read = derive(session_key, salt, read)?;

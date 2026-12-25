@@ -2,14 +2,15 @@
 //! and many receiver apps (e.g. on Android TV). Receivers with access control answer 403/470:
 //! the provider tries transient pairing (no PIN) and, with saved `Credentials`, pair-verify.
 //! Receivers that want a PIN report `PairingRequired`: `pair_start` shows the code on the TV,
-//! `pair_finish` turns it into credentials to keep. Screen mirroring needs Apple FairPlay and
-//! is not provided.
+//! `pair_finish` turns it into credentials to keep. `mirror` sends live pictures and sound to
+//! TVs with AirPlay 2 built in; Apple TVs and Macs want FairPlay for that and are left out.
 //!
 //! One HTTP/1.1 connection is kept open for the whole playback, as Apple senders do: some
 //! receivers stop the video when the sender's connection closes.
 
 mod bplist;
 mod hap;
+pub mod mirror;
 mod pairing;
 mod secure;
 
@@ -22,8 +23,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_BODY: usize = 64 * 1024;
+const MAX_BODY: usize = 256 * 1024;
 const USER_AGENT: &str = "MediaControl/1.0";
+const MIRROR_AGENT: &str = "AirPlay/980.71.1";
 
 /// Check that the receiver answers the AirPlay video API (pairing first if it asks for it).
 pub fn probe(address: SocketAddr, credentials: Option<&Credentials>) -> Result<(), CastError> {
@@ -54,15 +56,12 @@ pub fn play(
     let session = new_session_id()?;
     // With saved credentials the session is verified and encrypted from the start, as Apple
     // senders do; the request carries the binary plist that paired receivers expect.
-    if std::env::var_os("UNYCAST_AIRPLAY_AP2").is_some() {
-        return experiment::play_ap2(address, url.as_str(), start_position, credentials);
-    }
     if let Some(saved) = credentials {
         let mut connection = Connection::authenticated(address, Some(saved))?;
-        let plist = bplist::dictionary(&[
-            ("Content-Location", bplist::Value::Text(url.as_str())),
+        let plist = bplist::dictionary([
+            ("Content-Location", url.as_str().into()),
             ("Start-Position", bplist::Value::Real(start_position)),
-            ("X-Apple-Session-ID", bplist::Value::Text(&session)),
+            ("X-Apple-Session-ID", session.as_str().into()),
         ]);
         expect_ok(connection.request(
             "POST",
@@ -92,10 +91,10 @@ pub fn play(
         Some(("text/parameters", body.as_bytes())),
         &[],
     )?;
-    let plist = bplist::dictionary(&[
-        ("Content-Location", bplist::Value::Text(url.as_str())),
+    let plist = bplist::dictionary([
+        ("Content-Location", url.as_str().into()),
         ("Start-Position", bplist::Value::Real(start_position)),
-        ("X-Apple-Session-ID", bplist::Value::Text(&session)),
+        ("X-Apple-Session-ID", session.as_str().into()),
     ]);
     let binary = Some(("application/x-apple-binary-plist", plist.as_slice()));
     let paired = match response.status {
@@ -210,13 +209,18 @@ struct Connection {
     inbox: Vec<u8>,
     /// Pair-verify secret, for the event channel of an AirPlay 2 session.
     shared: Option<Vec<u8>>,
-    /// RTSP `Session` header from an AirPlay 2 SETUP, repeated on later requests.
-    rtsp_session: Option<String>,
+    /// Set once the connection carries a mirroring session: requests become RTSP.
+    rtsp: Option<Rtsp>,
     cseq: u32,
 }
 
+/// Headers of the RTSP requests that set up a mirroring session.
+struct Rtsp {
+    dacp_id: String,
+    active_remote: u32,
+}
+
 struct Response {
-    head: String,
     status: u16,
     body: String,
     raw: Vec<u8>,
@@ -242,7 +246,7 @@ impl Connection {
             secure: None,
             inbox: Vec::new(),
             shared: None,
-            rtsp_session: None,
+            rtsp: None,
             cseq: 0,
         })
     }
@@ -256,17 +260,15 @@ impl Connection {
         headers: &[(&str, &str)],
     ) -> Result<Response, CastError> {
         let (content_type, content) = body.unwrap_or(("", b""));
+        let (protocol, agent) = if self.rtsp.is_some() {
+            ("RTSP/1.0", MIRROR_AGENT)
+        } else {
+            ("HTTP/1.1", USER_AGENT)
+        };
+        self.cseq += 1;
         let mut head = format!(
-            "{method} {path} {}\r\nCSeq: {}\r\nUser-Agent: {USER_AGENT}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
-            if path.starts_with("rtsp://") {
-                "RTSP/1.0"
-            } else {
-                "HTTP/1.1"
-            },
-            {
-                self.cseq += 1;
-                self.cseq
-            },
+            "{method} {path} {protocol}\r\nCSeq: {}\r\nUser-Agent: {agent}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
+            self.cseq,
             cast_core::SENDER_NAME,
             device_id(),
             content.len()
@@ -274,8 +276,11 @@ impl Connection {
         if !content_type.is_empty() {
             head.push_str(&format!("Content-Type: {content_type}\r\n"));
         }
-        if let Some(rtsp_session) = &self.rtsp_session {
-            head.push_str(&format!("Session: {rtsp_session}\r\n"));
+        if let Some(rtsp) = &self.rtsp {
+            head.push_str(&format!(
+                "DACP-ID: {0}\r\nClient-Instance: {0}\r\nActive-Remote: {1}\r\n",
+                rtsp.dacp_id, rtsp.active_remote
+            ));
         }
         for (name, value) in headers {
             head.push_str(&format!("{name}: {value}\r\n"));
@@ -348,7 +353,6 @@ impl Connection {
         let raw: Vec<u8> = self.inbox[end..end + length].to_vec();
         self.inbox.drain(..end + length);
         Ok(Response {
-            head: head.clone(),
             status,
             body: String::from_utf8_lossy(&raw).into_owned(),
             raw,
@@ -505,7 +509,13 @@ pub struct PinPairing {
 pub fn pair_start(address: SocketAddr) -> Result<PinPairing, CastError> {
     let mut connection = Connection::open(address)?;
     let session = new_session_id()?;
-    let response = connection.request("POST", "/pair-pin-start", &session, None, &[])?;
+    let response = connection.request(
+        "POST",
+        "/pair-pin-start",
+        &session,
+        None,
+        &[("X-Apple-HKP", "3")],
+    )?;
     debug_pairing("/pair-pin-start", &response);
     match response.status {
         // Pair-setup M1 right away: the receiver shows (or refreshes) the code at this step.
@@ -695,8 +705,6 @@ fn internal() -> CastError {
         message: "Errore interno del provider AirPlay.",
     }
 }
-
-mod experiment;
 
 #[cfg(test)]
 mod tests;

@@ -11,3 +11,9 @@ repository.workspace = true
 cast-core = { path = "../cast-core" }
 num-bigint = "=0.4.8"
 ring = { version = "=0.17.14", default-features = false }
+socket2 = "=0.6.5"
+symphonia-codec-aac = "=0.6.1"
+symphonia-core = { version = "=0.6.1", default-features = false }
+
+[dev-dependencies]
+symphonia-codec-alac = "=0.6.1"
