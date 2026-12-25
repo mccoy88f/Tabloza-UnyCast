@@ -120,6 +120,7 @@ mod tests {
             Protocol::GoogleCast => 8009,
             Protocol::Dlna => 8080,
             Protocol::AirPlay => 7000,
+            _ => unreachable!(),
         };
         let endpoints = addresses
             .iter()
