@@ -296,15 +296,22 @@ impl Connection {
             None => message,
         };
         self.socket.write_all(&wire).map_err(|_| unreachable())?;
-        let response = self.read_response()?;
-        if std::env::var_os("UNYCAST_DEBUG").is_some() && !path.starts_with("/pair") {
-            eprintln!(
-                "[airplay] {method} {path} -> {} {}",
-                response.status,
-                &response.body.chars().take(300).collect::<String>()
-            );
+        let response = self.read_response();
+        if debugging() && !path.starts_with("/pair") {
+            // The last part only: session addresses hold the receiver's IP.
+            let name = path.rsplit('/').next().unwrap_or_default();
+            match &response {
+                Ok(response) => {
+                    let body = match bplist::decode(&response.raw) {
+                        Some(body) => body.outline(),
+                        None => response.body.chars().take(300).collect(),
+                    };
+                    eprintln!("[airplay] {method} {name} -> {} {body}", response.status);
+                }
+                Err(error) => eprintln!("[airplay] {method} {name} -> {error}"),
+            }
         }
-        Ok(response)
+        response
     }
 
     /// Bring more plaintext into the inbox (decrypting when the channel is secured).
@@ -552,9 +559,15 @@ impl PinPairing {
     }
 }
 
+/// Whether `UNYCAST_DEBUG` asks for a trace on stderr.
+fn debugging() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("UNYCAST_DEBUG").is_some())
+}
+
 /// Pairing trace on stderr when `UNYCAST_DEBUG` is set.
 fn debug_pairing(step: &str, response: &Response) {
-    if std::env::var_os("UNYCAST_DEBUG").is_some() {
+    if debugging() {
         use pairing::tlv;
         let field = |kind| tlv::get(&response.raw, kind).map(|v| v.len());
         eprintln!(

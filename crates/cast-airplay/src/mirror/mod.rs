@@ -79,8 +79,14 @@ pub fn parse_features(text: &str) -> Option<u64> {
     Some(u64::from(high) << 32 | u64::from(low))
 }
 
+fn trace(message: &str) {
+    if crate::debugging() {
+        eprintln!("[airplay] {message}");
+    }
+}
+
 /// How the session ended by itself.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     /// The receiver closed it (remote control, another sender).
     Closed,
@@ -105,6 +111,13 @@ impl Shared {
     }
 
     fn finish(&self, end: End) {
+        if !self.over() {
+            trace(&format!(
+                "mirroring ended ({end:?}) after {} pictures, {} clock requests",
+                self.pictures_sent.load(Ordering::Relaxed),
+                self.clock_requests.load(Ordering::Relaxed)
+            ));
+        }
         if let Ok(mut guard) = self.end.lock()
             && !self.over()
         {
@@ -167,6 +180,7 @@ impl Queue {
             .front()
             .is_some_and(|(_, oldest)| now > oldest + MAX_LATE)
         {
+            trace("the receiver is too slow: pictures dropped until the next keyframe");
             state.pictures.clear();
             state.needs_keyframe = true;
         }
@@ -689,7 +703,9 @@ fn serve_clock(socket: UdpSocket, from: IpAddr, shared: Arc<Shared>) -> Result<(
         receive(&socket, from, &shared, |request, peer| {
             if let Some(reply) = clock::timing_reply(request, clock::now()) {
                 let _ = socket.send_to(&reply, peer);
-                shared.clock_requests.fetch_add(1, Ordering::Relaxed);
+                if shared.clock_requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                    trace("the receiver reads the clock");
+                }
             }
         });
     })
@@ -704,7 +720,11 @@ fn serve_resends(
     spawn("resend", move || {
         receive(&socket, from, &shared, |request, peer| {
             let packets = sound.lock().map(|sound| sound.resend(request));
-            for packet in packets.unwrap_or_default() {
+            let packets = packets.unwrap_or_default();
+            if !packets.is_empty() {
+                trace(&format!("{} sound packets sent again", packets.len()));
+            }
+            for packet in packets {
                 let _ = socket.send_to(&packet, peer);
             }
         });

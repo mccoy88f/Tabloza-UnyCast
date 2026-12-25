@@ -40,6 +40,35 @@ impl Value {
         }
     }
 
+    /// Structure for traces: numbers and what identifies a kind of receiver, never its name,
+    /// identifiers or keys.
+    pub fn outline(&self) -> String {
+        const SHOWN: [&str; 4] = ["features", "model", "sourceVersion", "osBuildVersion"];
+        match self {
+            Value::Dict(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|(key, value)| match value {
+                        Value::Text(text) if SHOWN.contains(&key.as_str()) => {
+                            format!("{key}={text}")
+                        }
+                        value => format!("{key}={}", value.outline()),
+                    })
+                    .collect();
+                format!("{{{}}}", entries.join(" "))
+            }
+            Value::Array(items) => {
+                let items: Vec<String> = items.iter().take(8).map(Value::outline).collect();
+                format!("[{}]", items.join(" "))
+            }
+            Value::Int(value) => value.to_string(),
+            Value::Bool(value) => value.to_string(),
+            Value::Real(value) => value.to_string(),
+            Value::Text(_) => "text".into(),
+            Value::Data(data) => format!("data({})", data.len()),
+        }
+    }
+
     pub fn array(&self) -> &[Value] {
         match self {
             Value::Array(items) => items,
@@ -324,6 +353,23 @@ mod tests {
             ),
         ]);
         assert_eq!(decode(&encode(&value)), Some(value));
+    }
+
+    #[test]
+    fn traces_hide_names_and_keys() {
+        let value = dict([
+            ("name", "Sala di Anna".into()),
+            ("model", "QE55".into()),
+            ("pk", Value::Data(vec![1; 32])),
+            (
+                "streams",
+                Value::Array(vec![dict([("type", Value::Int(96))])]),
+            ),
+        ]);
+        assert_eq!(
+            value.outline(),
+            "{name=text model=QE55 pk=data(32) streams=[{type=96}]}"
+        );
     }
 
     #[test]
