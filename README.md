@@ -11,7 +11,7 @@ A Rust library, with Node.js and Electron bindings, to **find receivers on the l
 | Discovery | ✅ mDNS, verified | ✅ SSDP | ✅ mDNS |
 | Receiver probe | ✅ | ✅ | ✅ |
 | Media from a URL | ✅ experimental (Default Media Receiver) | ✅ experimental, hardware not tested | ✅ experimental (`POST /play`) |
-| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | ⚠️ AirPlay 2 TVs without FairPlay (Samsung, LG, TCL…), with the code on screen: simulated receiver only, no TV tested yet |
+| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | ⚠️ AirPlay 2 TVs without FairPlay (Samsung, LG, TCL…), with the code on screen: **tested on a Samsung TU7000**; pairing with a code tested on a simulated receiver only |
 | Live, HLS | ✅ ~5 s measured | to do | ✅ receivers that accept `/play` without pairing (~2 s measured) |
 
 Tested on a Sony BRAVIA KD‑65XE8596 (Android TV with Google Cast and an AirPlay server app). Details, measurements and fixes in [STATUS](docs/STATUS.md) (Italian); roadmap in [ROADMAP](docs/ROADMAP.md) and the [streaming plan](docs/piano-trasmissione.md).

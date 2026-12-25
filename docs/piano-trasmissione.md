@@ -1,6 +1,6 @@
 # Piano · trasmissione audio/video verso le TV
 
-**Stato** — 3 dicembre 2026: per Google Cast fatti i passi 1, 2, 3, 5, 6, 7 e la **fase 2 (Cast Streaming, ~0,5 s)**; **fase 3 AirPlay** fatta per i video da URL e l'HLS live (~2,5 s), la duplicazione AirPlay 2 per le TV senza FairPlay è scritta e provata solo con un ricevitore simulato (25 dicembre 2026). Restano DLNA live (passo 4) e l'integrazione in Companion (8). Vedi [STATUS](STATUS.md).
+**Stato** — 3 dicembre 2026: per Google Cast fatti i passi 1, 2, 3, 5, 6, 7 e la **fase 2 (Cast Streaming, ~0,5 s)**; **fase 3 AirPlay** fatta per i video da URL e l'HLS live (~2,5 s), la duplicazione AirPlay 2 per le TV senza FairPlay è provata su una Samsung TU7000 (25 dicembre 2026). Restano DLNA live (passo 4) e l'integrazione in Companion (8). Vedi [STATUS](STATUS.md).
 Completa le voci M2 («server media locale») e M3–M5 («acquisizione dedicata») della
 [roadmap](ROADMAP.md). Primo utilizzatore: Tabloza Companion, che deve mandare lo Schermo
 evento su una TV come fanno Chrome («Trasmetti scheda») e AirPlay.
@@ -110,7 +110,7 @@ L'host deve fornire anche **Opus** (WebCodecs `AudioEncoder` lo supporta).
 - **Video da URL** (Apple TV, TV con AirPlay 2): stesso flusso HLS della fase 1, se l'abbinamento
   richiesto dalla TV è praticabile senza componenti Apple.
 - **Duplicazione AirPlay**: possibile sulle TV che non chiedono FairPlay (Samsung, LG, TCL), con
-  abbinamento e cifratura: vedi [airplay2-sessione](airplay2-sessione.md). Da provare su una TV.
+  abbinamento e cifratura: vedi [airplay2-sessione](airplay2-sessione.md). Provata su una Samsung TU7000.
   Apple TV e Mac chiedono FairPlay e restano fuori.
 
 ## 6. Ordine di lavoro

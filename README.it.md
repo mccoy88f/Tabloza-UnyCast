@@ -11,7 +11,7 @@ Libreria Rust, con binding per Node.js ed Electron, per **trovare i ricevitori s
 | Discovery | ✅ mDNS, verificata | ✅ SSDP | ✅ mDNS |
 | Sonda del ricevitore | ✅ | ✅ | ✅ |
 | Media da URL | ✅ sperimentale (Default Media Receiver) | ✅ sperimentale, hardware da provare | ✅ sperimentale (`POST /play`) |
-| **Dal vivo, bassa latenza** | ✅ **Cast Streaming**, ~0,5 s misurati | — | ⚠️ TV AirPlay 2 senza FairPlay (Samsung, LG, TCL…), con il codice sullo schermo: solo ricevitore simulato, nessuna TV provata |
+| **Dal vivo, bassa latenza** | ✅ **Cast Streaming**, ~0,5 s misurati | — | ⚠️ TV AirPlay 2 senza FairPlay (Samsung, LG, TCL…), con il codice sullo schermo: **provata su Samsung TU7000**; abbinamento con codice provato solo sul ricevitore simulato |
 | Dal vivo, HLS | ✅ ~5 s misurati | da fare | ✅ ricevitori che accettano `/play` senza abbinamento (~2 s misurati) |
 
 Prove su Sony BRAVIA KD‑65XE8596 (Android TV con Google Cast e un'app server AirPlay). Dettagli, misure e correzioni in [STATUS](docs/STATUS.md); roadmap in [ROADMAP](docs/ROADMAP.md) e [piano di trasmissione](docs/piano-trasmissione.md).

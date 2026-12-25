@@ -6,7 +6,7 @@ UnyCast discovers media receivers on a local network and exposes controls to the
 |---|---|---|
 | Google Cast | IPv4 mDNS | Experimental HTTP(S) media and live streams via the Default Media Receiver |
 | DLNA | IPv4 SSDP | Experimental HTTP(S) media via AVTransport |
-| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on AirPlay 1 receivers; screen mirroring to AirPlay 2 TVs without FairPlay (not tested on a TV yet) |
+| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on AirPlay 1 receivers; screen mirroring to AirPlay 2 TVs without FairPlay (tested on a Samsung TU7000) |
 
 ## Use an endpoint selected by the host
 

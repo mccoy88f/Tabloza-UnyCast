@@ -18,11 +18,13 @@ Aggiornato al 25 dicembre 2026. Lavoro **sperimentale**.
 | Ricevitore simulato nei test Rust (`mirror/tests.rs`): codice, sessione nei due ordini, orologio, decifratura di video e audio, reinvio, chiusura dalla TV, FairPlay rifiutato | ✅ |
 | Fotogrammi x264 1080p inviati al ricevitore simulato e decodificati con ffmpeg: uguali agli originali | ✅ (prova manuale, 75 fotogrammi) |
 | Fotogrammi ALAC decodificati da Symphonia: uguali | ✅ |
-| **TV vera (Samsung o altra)** | ❌ **da fare** |
+| **Samsung TU7000** (`UTU7000`, `sourceVersion` 377.25.06, `features` `0x7F8AD0,0x38BCB46`), da un telefono Android 17 con l'app di prova, 1080p30 e ritardo 250 ms | ✅ tre sessioni da 4 a 9 secondi: immagini, movimento, suono e sincronia corretti; `TEARDOWN` accettato |
+| Codice di abbinamento su una TV vera | ❌ **da fare**: la Samsung provata non lo chiedeva |
+| Sessione lunga, altre marche | ❌ da fare |
+| Ricevitore con FairPlay (Mac o Apple TV, modello non rilevato), video da URL | ❌ prima 403 su `/play`, `/pair-setup` e `/pair-pin-start`; poi `/play` risponde 200 ma il ricevitore non scarica il flusso e `/playback-info` risponde 500, come sul Mac (vedi sotto) |
 
-Il ricevitore simulato è scritto con la stessa lettura del protocollo del mittente: conferma la coerenza, non che una TV accetti la sessione. Da verificare sulle TV:
+Sulla Samsung sono confermati la parte finale del record `avcC` (`02 00 00 00`), il primo ordine dei `SETUP`, l'orologio NTP e il ritardo di 250 ms. Il ricevitore simulato conferma solo la coerenza interna. Da verificare:
 
-- la parte finale del record `avcC` (`02 00 00 00`) e il ritardo predefinito di 250 ms;
 - il comportamento con «Richiedi codice: ogni volta»;
 - i modelli che annunciano PTP: qui si usa solo NTP.
 

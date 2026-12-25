@@ -92,4 +92,4 @@ Prova del 3 dicembre 2026 sull'app «Android AirPlay» della BRAVIA (si presenta
 
 - Corretta l'affermazione precedente: FairPlay serve per Apple TV e Mac, non per le TV che non lo annunciano (Samsung, LG, TCL).
 - `mirror` invia H.264 e ALAC cifrati alle TV AirPlay 2 con abbinamento a codice; `airplayPairStart`, `airplayCredentials` e `targetDelayMs` disponibili anche in Node.
-- Prove **con fixture**: ricevitore simulato in Rust, test Node del binding su Linux x64. Prove **su hardware**: nessuna. Dettagli in [airplay2-sessione](airplay2-sessione.md).
+- Prove **con fixture**: ricevitore simulato in Rust, test Node del binding su Linux x64. Prove **su hardware**: Samsung TU7000, immagini e suono sincronizzati, senza codice. Un ricevitore con FairPlay non riproduce nemmeno il video da URL (403, oppure 200 senza scaricare il flusso): Mac e Apple TV recenti restano esclusi. Dettagli in [airplay2-sessione](airplay2-sessione.md).
