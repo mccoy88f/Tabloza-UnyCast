@@ -183,15 +183,37 @@ impl Channel {
         }
     }
 
-    /// Keep the connection alive for a long session: answer PINGs until `stop` is set or the
-    /// receiver closes the connection. Returns when the session can no longer be controlled.
-    pub(super) fn serve_heartbeats(&mut self, stop: &std::sync::atomic::AtomicBool) {
+    /// Keep the connection alive for a long session: send a PING every `ping_every` and answer the
+    /// receiver's, until `stop` is set or the connection is lost. Without our PINGs a mirroring
+    /// receiver has nothing to say and the connection would look dead. Returns true when the
+    /// receiver closed `app`.
+    pub(super) fn serve_heartbeats(
+        &mut self,
+        stop: &std::sync::atomic::AtomicBool,
+        app: &str,
+        ping_every: Duration,
+    ) -> bool {
         use std::sync::atomic::Ordering;
+        let silence = ping_every * 6;
+        let mut last_heard = Instant::now();
+        let mut next_ping = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let Ok(frame) = self.read_frame(deadline) else {
-                return;
+            if Instant::now() >= next_ping {
+                next_ping = Instant::now() + ping_every;
+                let ping = json!({"type": "PING"});
+                if self
+                    .send(HEARTBEAT, PLATFORM, ping, Instant::now() + TIMEOUT)
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            let frame = match self.poll_frame(next_ping) {
+                Ok(Some(frame)) => frame,
+                Ok(None) if last_heard.elapsed() < silence => continue,
+                _ => return false,
             };
+            last_heard = Instant::now();
             let Some(payload) = frame.payload else {
                 continue;
             };
@@ -200,21 +222,18 @@ impl Channel {
             };
             debug("<-", &frame.namespace, &payload);
             if frame.namespace == HEARTBEAT && body["type"] == "PING" {
+                let pong = json!({"type": "PONG"});
                 if self
-                    .send(
-                        HEARTBEAT,
-                        &frame.source,
-                        json!({"type": "PONG"}),
-                        Instant::now() + TIMEOUT,
-                    )
+                    .send(HEARTBEAT, &frame.source, pong, Instant::now() + TIMEOUT)
                     .is_err()
                 {
-                    return;
+                    return false;
                 }
             } else if frame.namespace == CONNECTION && body["type"] == "CLOSE" {
-                return;
+                return frame.source == app;
             }
         }
+        false
     }
 
     /// Random bytes from the TLS provider (keys, SSRCs).
@@ -262,9 +281,27 @@ impl Channel {
         self.stream.write_all(&encoded).map_err(io_error)
     }
 
+    /// Wait for a frame until `deadline`; None if nothing arrived. A frame that has begun is
+    /// always read to its end, so the next one starts in the right place.
+    fn poll_frame(&mut self, deadline: Instant) -> Result<Option<Frame>, CastError> {
+        let mut size = [0; 4];
+        match self.read_exact(&mut size[..1], deadline) {
+            Ok(()) => {}
+            Err(error) if error.code == ErrorCode::Timeout => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        self.read_exact(&mut size[1..], deadline)?;
+        self.read_body(size, deadline).map(Some)
+    }
+
     fn read_frame(&mut self, deadline: Instant) -> Result<Frame, CastError> {
         let mut size = [0; 4];
         self.read_exact(&mut size, deadline)?;
+        self.read_body(size, deadline)
+    }
+
+    fn read_body(&mut self, size: [u8; 4], deadline: Instant) -> Result<Frame, CastError> {
         let size = u32::from_be_bytes(size) as usize;
         if !(1..=MAX_FRAME).contains(&size) {
             return Err(rejected());

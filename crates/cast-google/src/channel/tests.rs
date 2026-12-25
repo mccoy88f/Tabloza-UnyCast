@@ -107,8 +107,7 @@ impl Receiver {
     }
 }
 
-#[test]
-fn plays_queries_and_stops_a_correlated_session_over_tls() {
+fn listen() -> (TcpListener, Arc<ServerConfig>, SocketAddr) {
     let receiver = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let cert = receiver.cert.der().clone();
     let key = PrivatePkcs8KeyDer::from(receiver.signing_key.serialize_der()).into();
@@ -123,6 +122,45 @@ fn plays_queries_and_stops_a_correlated_session_over_tls() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    (listener, config, address)
+}
+
+/// A receiver that never sends its own PINGs, as the mirroring app does.
+#[test]
+fn keeps_a_silent_receiver_connected_until_it_closes_the_app() {
+    let every = Duration::from_millis(50);
+    let (listener, config, address) = listen();
+    let receiver = thread::spawn(move || {
+        let mut receiver = Receiver::accept(&listener, &config);
+        // Well past the six intervals after which a silent connection is given up.
+        for _ in 0..12 {
+            receiver.expect(HEARTBEAT, PLATFORM, "PING");
+            receiver.send(HEARTBEAT, PLATFORM, json!({"type": "PONG"}));
+        }
+        receiver.send(CONNECTION, APP, json!({"type": "CLOSE"}));
+        receiver
+    });
+    let mut channel = Channel::open(address).unwrap();
+    let started = Instant::now();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert!(channel.serve_heartbeats(&stop, APP, every));
+    assert!(started.elapsed() >= every * 11);
+    receiver.join().unwrap();
+}
+
+#[test]
+fn gives_up_on_a_receiver_that_does_not_answer() {
+    let (listener, config, address) = listen();
+    let receiver = thread::spawn(move || Receiver::accept(&listener, &config));
+    let mut channel = Channel::open(address).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert!(!channel.serve_heartbeats(&stop, APP, Duration::from_millis(20)));
+    receiver.join().unwrap();
+}
+
+#[test]
+fn plays_queries_and_stops_a_correlated_session_over_tls() {
+    let (listener, config, address) = listen();
 
     let receiver = thread::spawn(move || {
         let mut receiver = Receiver::accept(&listener, &config);

@@ -240,9 +240,12 @@ impl StreamingPlayback {
         let guard = self.mirroring.lock().map_err(|_| internal())?;
         Ok(match guard.as_ref() {
             None => PlaybackState::Idle,
+            Some(mirroring) if mirroring.ended() => PlaybackState::Idle,
             Some(mirroring) => match mirroring.last_feedback() {
                 None => PlaybackState::Loading,
-                Some(at) if at.elapsed() < Duration::from_secs(5) => PlaybackState::Playing,
+                // A receiver gives up after 15 s without media: until then a blocked network
+                // can come back and the session goes on.
+                Some(at) if at.elapsed() < Duration::from_secs(15) => PlaybackState::Playing,
                 Some(_) => PlaybackState::Failed,
             },
         })

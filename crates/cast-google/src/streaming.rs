@@ -20,6 +20,17 @@ const WEBRTC: &str = "urn:x-cast:com.google.cast.webrtc";
 const MAX_PAYLOAD: usize = 1200;
 /// Frames kept for retransmission (about four seconds of video at 30 fps).
 const HISTORY: usize = 128;
+/// Frames sent and not yet acknowledged. Receivers ignore frames more than 120 past the last one
+/// they played: going further (a few seconds of blocked Wi-Fi) they would never lock on again.
+const MAX_IN_FLIGHT: u32 = 90;
+/// After a stall new frames start again when the receiver has caught up to here.
+const RESUME_IN_FLIGHT: u32 = 45;
+/// During a stall, how often to send again what the receiver needs to notice the gap.
+const PROBE_INTERVAL: Duration = Duration::from_millis(250);
+/// Receivers repeat a loss report every 30 ms: the same packet is not sent again sooner than this.
+const RESEND_INTERVAL: Duration = Duration::from_millis(60);
+/// How often to send our PING on the control channel.
+const PING_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Video stream proposed to the receiver.
 #[derive(Clone, Debug)]
@@ -58,8 +69,18 @@ pub struct MirrorStats {
     pub rtcp_packets: u64,
     pub retransmitted_packets: u64,
     pub keyframe_requests: u64,
+    /// Frames not sent because the receiver had stopped acknowledging.
+    pub dropped_frames: u64,
     pub last_video_ack: Option<u8>,
     pub last_audio_ack: Option<u8>,
+}
+
+/// A sent frame kept for retransmission.
+struct Sent {
+    frame_id: u32,
+    keyframe: bool,
+    packets: Vec<Vec<u8>>,
+    resent: Vec<Option<Instant>>,
 }
 
 struct Output {
@@ -72,10 +93,17 @@ struct Output {
     sequence: u16,
     packets: u32,
     octets: u32,
-    /// Sent packets by 8-bit frame id, for retransmission.
-    history: VecDeque<(u8, Vec<Vec<u8>>)>,
+    history: VecDeque<Sent>,
     last_ack: Option<u8>,
     frames: u64,
+    /// First frame id the receiver has not acknowledged yet.
+    unacked: u32,
+    /// Too many frames without acknowledgement: nothing new is sent until the receiver catches up.
+    stalled: bool,
+    /// Frames were skipped: the next one must not depend on them.
+    needs_keyframe: bool,
+    last_probe: Option<Instant>,
+    dropped: u64,
 }
 
 impl Output {
@@ -96,7 +124,78 @@ impl Output {
             history: VecDeque::with_capacity(HISTORY),
             last_ack: None,
             frames: 0,
+            unacked: 0,
+            stalled: false,
+            needs_keyframe: false,
+            last_probe: None,
+            dropped: 0,
         })
+    }
+
+    fn in_flight(&self) -> u32 {
+        self.frame_id.wrapping_sub(self.unacked)
+    }
+
+    /// Whether the next frame may be sent. Skipped frames do not use a frame id.
+    fn admit(&mut self, keyframe: bool) -> bool {
+        if self.in_flight() >= MAX_IN_FLIGHT {
+            self.stalled = true;
+            self.needs_keyframe = true;
+        }
+        if self.stalled || (self.needs_keyframe && !keyframe) {
+            self.dropped += 1;
+            return false;
+        }
+        self.needs_keyframe = false;
+        true
+    }
+
+    /// Acknowledgement of every frame up to the one with this 8-bit id. True when it ends a stall.
+    fn acknowledge(&mut self, ack: u8) -> bool {
+        self.last_ack = Some(ack);
+        let newest = self.frame_id.wrapping_sub(1);
+        let behind = u32::from((newest as u8).wrapping_sub(ack));
+        // Otherwise an old report, or "nothing received yet".
+        if behind < self.in_flight() {
+            self.unacked = newest.wrapping_sub(behind).wrapping_add(1);
+        }
+        if self.stalled && self.in_flight() <= RESUME_IN_FLIGHT {
+            self.stalled = false;
+            self.last_probe = None;
+            return true;
+        }
+        false
+    }
+
+    /// During a stall the receiver may not know that frames are missing, so it does not ask for
+    /// them: send again the last unacknowledged keyframe (it can restart from there) and the
+    /// newest frame (it then reports everything in between).
+    fn probe(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        if !self.stalled
+            || self
+                .last_probe
+                .is_some_and(|at| now.duration_since(at) < PROBE_INTERVAL)
+        {
+            return Vec::new();
+        }
+        self.last_probe = Some(now);
+        let in_flight = self.in_flight();
+        let newest = self.frame_id.wrapping_sub(1);
+        let keyframe = self
+            .history
+            .iter()
+            .rev()
+            .take(in_flight as usize)
+            .find(|sent| sent.keyframe)
+            .map(|sent| sent.frame_id);
+        let mut packets = Vec::new();
+        for sent in &mut self.history {
+            if Some(sent.frame_id) == keyframe || sent.frame_id == newest {
+                sent.resent.fill(Some(now));
+                packets.extend(sent.packets.iter().cloned());
+            }
+        }
+        packets
     }
 
     fn rtp_time(&self, at: Duration) -> u32 {
@@ -146,8 +245,12 @@ impl Output {
         if self.history.len() == HISTORY {
             self.history.pop_front();
         }
-        self.history
-            .push_back((self.frame_id as u8, packets.clone()));
+        self.history.push_back(Sent {
+            frame_id: self.frame_id,
+            keyframe,
+            resent: vec![None; packets.len()],
+            packets: packets.clone(),
+        });
         self.frame_id = self.frame_id.wrapping_add(1);
         self.frames += 1;
         packets
@@ -170,24 +273,41 @@ impl Output {
         report
     }
 
-    /// Packets of `frame` to resend: one packet id, or all of them for 0xFFFF.
-    fn lost(&self, frame: u8, packet: u16, bitmask: u8) -> Vec<Vec<u8>> {
-        let Some((_, packets)) = self.history.iter().rev().find(|(id, _)| *id == frame) else {
+    /// Packets of `frame` to resend: one packet id, or all of them for 0xFFFF, except those
+    /// already sent again a moment ago.
+    fn lost(&mut self, frame: u8, packet: u16, bitmask: u8, now: Instant) -> Vec<Vec<u8>> {
+        let Some(sent) = self
+            .history
+            .iter_mut()
+            .rev()
+            .find(|sent| sent.frame_id as u8 == frame)
+        else {
             return Vec::new();
         };
-        if packet == 0xFFFF {
-            return packets.clone();
-        }
-        let mut wanted = vec![packet];
-        for bit in 0..8u16 {
-            if bitmask & (1 << bit) != 0 {
-                wanted.push(packet.wrapping_add(bit + 1));
+        let wanted: Vec<usize> = if packet == 0xFFFF {
+            (0..sent.packets.len()).collect()
+        } else {
+            std::iter::once(packet)
+                .chain(
+                    (0..8u16)
+                        .filter(|bit| bitmask & (1 << bit) != 0)
+                        .map(|bit| packet.wrapping_add(bit + 1)),
+                )
+                .map(usize::from)
+                .collect()
+        };
+        let mut packets = Vec::new();
+        for id in wanted {
+            let Some(data) = sent.packets.get(id) else {
+                continue;
+            };
+            if sent.resent[id].is_some_and(|at| now.duration_since(at) < RESEND_INTERVAL) {
+                continue;
             }
+            sent.resent[id] = Some(now);
+            packets.push(data.clone());
         }
-        wanted
-            .into_iter()
-            .filter_map(|id| packets.get(usize::from(id)).cloned())
-            .collect()
+        packets
     }
 }
 
@@ -200,6 +320,8 @@ pub struct Mirroring {
     app_session_id: String,
     control: SocketAddr,
     stop: Arc<AtomicBool>,
+    /// The receiver closed the mirroring app.
+    ended: Arc<AtomicBool>,
     keepalive: Option<JoinHandle<()>>,
     last_report: Option<Instant>,
     stats: MirrorStats,
@@ -326,11 +448,17 @@ pub fn start(
     udp.set_nonblocking(true).map_err(|_| unreachable())?;
 
     let stop = Arc::new(AtomicBool::new(false));
+    let ended = Arc::new(AtomicBool::new(false));
     let keepalive = {
         let stop = stop.clone();
+        let ended = ended.clone();
         thread::Builder::new()
             .name("unycast-cast-keepalive".into())
-            .spawn(move || channel.serve_heartbeats(&stop))
+            .spawn(move || {
+                if channel.serve_heartbeats(&stop, &transport, PING_INTERVAL) {
+                    ended.store(true, Ordering::Relaxed);
+                }
+            })
             .map_err(|_| unreachable())?
     };
     Ok(Mirroring {
@@ -342,6 +470,7 @@ pub fn start(
         app_session_id,
         control: address,
         stop,
+        ended,
         keepalive: Some(keepalive),
         last_report: None,
         stats: MirrorStats::default(),
@@ -372,8 +501,18 @@ impl Mirroring {
         self.last_feedback
     }
 
+    /// The receiver closed the app (remote control, another app): the session is over.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
     pub fn stats(&self) -> MirrorStats {
         let mut stats = self.stats;
+        stats.dropped_frames = [&self.video, &self.audio]
+            .into_iter()
+            .flatten()
+            .map(|o| o.dropped)
+            .sum();
         stats.video_frames = self.video.as_ref().map_or(0, |o| o.frames);
         stats.audio_frames = self.audio.as_ref().map_or(0, |o| o.frames);
         stats.last_video_ack = self.video.as_ref().and_then(|o| o.last_ack);
@@ -396,8 +535,10 @@ impl Mirroring {
         let Some(out) = self.video.as_mut() else {
             return Ok(());
         };
-        for packet in out.packetise(frame, at, keyframe) {
-            self.send_udp(&packet);
+        if out.admit(keyframe) {
+            for packet in out.packetise(frame, at, keyframe) {
+                self.send_udp(&packet);
+            }
         }
         self.after_send(at);
         Ok(())
@@ -409,8 +550,10 @@ impl Mirroring {
             return Ok(());
         };
         // Audio frames decode independently: every one is a key frame.
-        for packet in out.packetise(frame, at, true) {
-            self.send_udp(&packet);
+        if out.admit(true) {
+            for packet in out.packetise(frame, at, true) {
+                self.send_udp(&packet);
+            }
         }
         self.after_send(at);
         Ok(())
@@ -428,6 +571,16 @@ impl Mirroring {
             self.last_report = Some(Instant::now());
         }
         self.drain_rtcp();
+        let now = Instant::now();
+        let probes: Vec<Vec<u8>> = [self.video.as_mut(), self.audio.as_mut()]
+            .into_iter()
+            .flatten()
+            .flat_map(|out| out.probe(now))
+            .collect();
+        self.stats.retransmitted_packets += probes.len() as u64;
+        for packet in probes {
+            self.send_udp(&packet);
+        }
     }
 
     fn drain_rtcp(&mut self) {
@@ -451,6 +604,8 @@ impl Mirroring {
 
     /// Cast feedback: [ack frame id][loss field count][target delay 16][loss fields: frame 8, packet 16, bitmask 8].
     fn on_cast_feedback(&mut self, media_ssrc: u32, body: &[u8]) {
+        let now = Instant::now();
+        let video = self.video.as_ref().map(|o| o.ssrc);
         let resend = {
             let Some(out) = [self.video.as_mut(), self.audio.as_mut()]
                 .into_iter()
@@ -459,8 +614,11 @@ impl Mirroring {
             else {
                 return;
             };
-            out.last_ack = Some(body[0]);
-            self.last_feedback = Some(Instant::now());
+            if out.acknowledge(body[0]) && video == Some(media_ssrc) {
+                // The receiver is back: do not wait for the next periodic keyframe.
+                self.keyframe_wanted = true;
+            }
+            self.last_feedback = Some(now);
             let count = usize::from(body[1]);
             let mut resend = Vec::new();
             for field in body[4..].chunks_exact(4).take(count) {
@@ -468,6 +626,7 @@ impl Mirroring {
                     field[0],
                     u16::from_be_bytes([field[1], field[2]]),
                     field[3],
+                    now,
                 ));
             }
             resend
@@ -593,12 +752,225 @@ mod tests {
     fn resends_reported_packets_from_history() {
         let mut out = Output::new(96, 90_000).unwrap();
         out.packetise(&vec![1u8; 5000], Duration::ZERO, true);
-        assert_eq!(out.lost(0, 0xFFFF, 0).len(), 5);
+        let now = Instant::now();
+        assert_eq!(out.lost(0, 0xFFFF, 0, now).len(), 5);
+        assert!(
+            out.lost(0, 0xFFFF, 0, now + RESEND_INTERVAL / 2).is_empty(),
+            "a repeated report does not send the same packets twice"
+        );
         assert_eq!(
-            out.lost(0, 1, 0b0000_0101).len(),
+            out.lost(0, 1, 0b0000_0101, now + RESEND_INTERVAL).len(),
             3,
             "packet 1, plus 2 and 4 from the bitmask"
         );
-        assert!(out.lost(9, 0, 0).is_empty());
+        assert!(out.lost(9, 0, 0, now + RESEND_INTERVAL).is_empty());
+    }
+
+    #[test]
+    fn follows_acknowledgements_across_the_8_bit_wrap() {
+        let mut out = Output::new(96, 90_000).unwrap();
+        out.acknowledge(255);
+        assert_eq!(out.in_flight(), 0);
+        for i in 0..1000u32 {
+            assert!(out.admit(i == 0), "frame {i}");
+            out.packetise(&[0; 10], Duration::ZERO, i == 0);
+            if i > 20 {
+                out.acknowledge((i - 20) as u8);
+                assert_eq!(out.in_flight(), 20);
+                // An older report changes nothing.
+                out.acknowledge((i - 21) as u8);
+                assert_eq!(out.in_flight(), 20);
+            }
+        }
+        assert_eq!(out.dropped, 0);
+    }
+
+    /// One stream of a mirroring receiver, with the rules that matter here: frames too far ahead
+    /// are ignored, missing ones are reported only once a later frame is known.
+    struct FakeStream {
+        ssrc: u32,
+        /// Next frame to play.
+        next: u32,
+        /// One past the newest frame known.
+        known: u32,
+        highest: u32,
+        frames: std::collections::HashMap<u32, (bool, usize, std::collections::HashSet<u16>)>,
+        /// Newer receivers jump to a complete keyframe; older ones want every frame.
+        skips: bool,
+        jumps: u32,
+    }
+
+    impl FakeStream {
+        fn new(ssrc: u32, skips: bool) -> Self {
+            Self {
+                ssrc,
+                next: 0,
+                known: 0,
+                highest: 0,
+                frames: Default::default(),
+                skips,
+                jumps: 0,
+            }
+        }
+
+        fn packet(&mut self, data: &[u8]) {
+            // Nearest frame to the highest seen, as the receiver expands the 8-bit id.
+            let id =
+                self.highest as i64 + i64::from(data[13].wrapping_sub(self.highest as u8) as i8);
+            if id < 0 {
+                return;
+            }
+            let id = id as u32;
+            self.highest = self.highest.max(id);
+            if id < self.next || id >= self.next + 120 {
+                return;
+            }
+            self.known = self.known.max(id + 1);
+            let total = usize::from(u16::from_be_bytes([data[16], data[17]])) + 1;
+            self.frames
+                .entry(id)
+                .or_insert_with(|| (data[12] & 0x80 != 0, total, Default::default()))
+                .2
+                .insert(u16::from_be_bytes([data[14], data[15]]));
+            loop {
+                let complete = |id: &u32| {
+                    self.frames
+                        .get(id)
+                        .is_some_and(|(_, n, got)| got.len() == *n)
+                };
+                if complete(&self.next) {
+                    self.frames.remove(&self.next);
+                    self.next += 1;
+                    continue;
+                }
+                let jump = (self.next..self.known)
+                    .find(|id| self.skips && complete(id) && self.frames[id].0);
+                let Some(id) = jump else { break };
+                self.jumps += 1;
+                self.next = id;
+            }
+        }
+
+        fn feedback(&self) -> Vec<u8> {
+            let mut fields = Vec::new();
+            for id in (self.next..self.known).take(60) {
+                match self.frames.get(&id) {
+                    None => fields.push([id as u8, 0xFF, 0xFF, 0]),
+                    Some((_, total, got)) => {
+                        for packet in (0..*total as u16).filter(|p| !got.contains(p)) {
+                            let [a, b] = packet.to_be_bytes();
+                            fields.push([id as u8, a, b, 0]);
+                        }
+                    }
+                }
+            }
+            fields.truncate(200);
+            let mut out = vec![0x8F, 206];
+            out.extend((4 + fields.len() as u16).to_be_bytes());
+            out.extend([0, 0, 0, 1]);
+            out.extend(self.ssrc.to_be_bytes());
+            out.extend(b"CAST");
+            out.extend([
+                (self.next as u8).wrapping_sub(1),
+                fields.len() as u8,
+                1,
+                0x90,
+            ]);
+            out.extend(fields.concat());
+            out
+        }
+    }
+
+    fn recovers_after_blocked_network(skips: bool) {
+        let tv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tv.set_nonblocking(true).unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.connect(tv.local_addr().unwrap()).unwrap();
+        udp.set_nonblocking(true).unwrap();
+        let sender = udp.local_addr().unwrap();
+        let mut session = Mirroring {
+            receiver: tv.local_addr().unwrap(),
+            udp,
+            video: Some(Output::new(96, 90_000).unwrap()),
+            audio: Some(Output::new(127, 48_000).unwrap()),
+            started: Instant::now(),
+            app_session_id: String::new(),
+            control: sender,
+            stop: Default::default(),
+            ended: Default::default(),
+            keepalive: None,
+            last_report: None,
+            stats: MirrorStats::default(),
+            keyframe_wanted: false,
+            last_feedback: None,
+        };
+        let mut streams = [
+            FakeStream::new(session.video.as_ref().unwrap().ssrc, skips),
+            FakeStream::new(session.audio.as_ref().unwrap().ssrc, skips),
+        ];
+        let mut tick = 0u64;
+        // One tick is one video frame (33 ms of media) and three audio frames every two.
+        let mut run = |session: &mut Mirroring,
+                       streams: &mut [FakeStream; 2],
+                       ticks: u64,
+                       online: bool,
+                       pause: Duration| {
+            for _ in 0..ticks {
+                let at = Duration::from_millis(tick * 33);
+                let keyframe = tick.is_multiple_of(30) || session.take_keyframe_request();
+                session.send_video(&[7; 3000], at, keyframe).unwrap();
+                for _ in 0..1 + tick % 2 {
+                    session.send_audio(&[7; 300], at).unwrap();
+                }
+                tick += 1;
+                let mut buffer = [0u8; 2048];
+                while let Ok(size) = tv.recv(&mut buffer) {
+                    let ssrc = u32::from_be_bytes(buffer[8..12].try_into().unwrap());
+                    if online && buffer[1] != 200 {
+                        for stream in streams.iter_mut().filter(|s| s.ssrc == ssrc) {
+                            stream.packet(&buffer[..size]);
+                        }
+                    }
+                }
+                if online {
+                    for stream in streams.iter() {
+                        tv.send_to(&stream.feedback(), sender).unwrap();
+                    }
+                }
+                thread::sleep(pause);
+            }
+        };
+        let step = Duration::from_millis(2);
+        run(&mut session, &mut streams, 100, true, step);
+        assert_eq!(session.stats().dropped_frames, 0);
+        assert!(streams[0].next >= 98 && streams[1].next >= 145);
+        // Twelve seconds without network, then it comes back.
+        run(&mut session, &mut streams, 360, false, Duration::ZERO);
+        assert!(session.stats().dropped_frames > 0);
+        run(&mut session, &mut streams, 400, true, step);
+        assert_eq!(streams.iter().any(|s| s.jumps > 0), skips);
+        for (out, stream) in [&session.video, &session.audio]
+            .into_iter()
+            .flatten()
+            .zip(&streams)
+        {
+            assert!(!out.stalled && !out.needs_keyframe);
+            assert!(
+                out.frame_id - stream.next <= 3,
+                "sent {}, played {}",
+                out.frame_id,
+                stream.next
+            );
+        }
+    }
+
+    #[test]
+    fn a_receiver_that_skips_to_keyframes_recovers_after_blocked_network() {
+        recovers_after_blocked_network(true);
+    }
+
+    #[test]
+    fn a_receiver_that_wants_every_frame_recovers_after_blocked_network() {
+        recovers_after_blocked_network(false);
     }
 }
