@@ -41,6 +41,16 @@ pub struct Capability {
     pub mode: Mode,
     pub support: Support,
     pub audio: Option<bool>,
+    /// Why it is unsupported, when there is something to tell the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UnsupportedReason>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnsupportedReason {
+    /// The receiver has a screen, but opens it only through Apple FairPlay.
+    FairPlay,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

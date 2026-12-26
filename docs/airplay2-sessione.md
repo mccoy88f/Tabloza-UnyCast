@@ -47,7 +47,9 @@ Con le Apple TV (`model` `AppleTV*` e bit 46) `mirror` segue il comportamento di
 
 Il metodo presume che quelle date e l'orologio PTP abbiano la stessa origine. **Sul Mac non è così**: nella prova l'orologio PTP segnava 4760 s e le date 305224 s, e i fotogrammi non venivano mai mostrati. Se una Apple TV resta ferma sul primo fotogramma, è la prima cosa da controllare.
 
-FairPlay (`/fp-setup`) non è implementato: doubletake lo esegue prima del `SETUP`, e nessuna fonte trovata dice se una Apple TV accetta di saltarlo. Le implementazioni note contengono costanti ricavate dal software di Apple.
+FairPlay (`/fp-setup`) non è implementato: doubletake lo esegue prima del `SETUP`, e nessuna fonte trovata dice se una Apple TV accetta di saltarlo. Le implementazioni note contengono costanti ricavate dal software di Apple. Verifica del 26 dicembre 2026: anche [Kite](https://github.com/itsHenry35/Kite) e il [ramo di pyatv](https://github.com/lcd1232/pyatv/pull/1) provato su tvOS 27 eseguono `/fp-setup`.
+
+Strada alternativa senza FairPlay, non implementata: il **video da URL** sulle Apple TV recenti. `POST /play` lì non basta più; servono un `SETUP` con uno stream di tipo 130, PTP e la coda di riproduzione su `POST /command` ([pyatv #2899](https://github.com/postlund/pyatv/pull/2899), provato su tvOS 26.5). Con una playlist HLS dal vivo il ritardo sarebbe di alcuni secondi.
 
 ### Password del ricevitore
 

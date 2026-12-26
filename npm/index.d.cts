@@ -18,6 +18,8 @@ export interface Capability {
   mode: Mode;
   support: Support;
   audio: boolean | null;
+  /** Why it is unsupported: `fair-play` = a screen that opens only through Apple FairPlay. */
+  reason?: 'fair-play';
 }
 
 export interface Endpoint {

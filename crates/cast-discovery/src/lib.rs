@@ -5,7 +5,9 @@ mod ssdp;
 pub use snapshot::{DiscoveryFailure, DiscoverySnapshot, discover_all};
 pub use ssdp::discover_dlna;
 
-use cast_core::{Capability, CastError, Device, Endpoint, ErrorCode, Mode, Protocol, Support};
+use cast_core::{
+    Capability, CastError, Device, Endpoint, ErrorCode, Mode, Protocol, Support, UnsupportedReason,
+};
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -180,12 +182,16 @@ fn airplay_from_service(service: &ResolvedService) -> Option<Device> {
         let video = airplay_video_support(features, service.get_property_val_str("pw"));
         (video, video)
     };
+    let needs_fairplay = mirror == Support::Unsupported && airplay_needs_fairplay(features);
     for endpoint in &mut device.endpoints {
         for capability in &mut endpoint.capabilities {
             capability.support = match capability.mode {
                 Mode::Mirror => mirror,
                 _ => media,
             };
+            if capability.mode == Mode::Mirror && needs_fairplay {
+                capability.reason = Some(UnsupportedReason::FairPlay);
+            }
         }
     }
     Some(device)
@@ -213,6 +219,15 @@ fn airplay_mirroring_support(features: Option<&str>) -> Support {
     } else {
         Support::Unsupported
     }
+}
+
+/// Mirroring announced (bit 7) with FairPlay (bit 14) and no HomeKit pairing (bit 46): there is no
+/// other way in. No bit says that FairPlay is mandatory: Macs announce it and work without, so
+/// receivers with bit 46 are left to the attempt.
+fn airplay_needs_fairplay(features: Option<&str>) -> bool {
+    features
+        .and_then(airplay_features)
+        .is_some_and(|f| f & 1 << 7 != 0 && f & 1 << 14 != 0 && f & 1 << 46 == 0)
 }
 
 /// The `features` record, low word first (`0x7F8AD0,0x38BCF46`).
@@ -282,6 +297,7 @@ fn mdns_device(
                         mode,
                         support: Support::Unknown,
                         audio: None,
+                        reason: None,
                     })
                     .collect(),
             }
@@ -353,6 +369,17 @@ mod tests {
         assert_eq!(f("0x5A7FFFF7,0x1E"), Support::Unsupported, "Apple TV 3");
         assert_eq!(f("0x445F8A00,0x1C340"), Support::Unsupported, "speaker");
         assert_eq!(airplay_mirroring_support(None), Support::Unsupported);
+    }
+
+    #[test]
+    fn tells_receivers_that_need_fairplay_from_speakers() {
+        let f = |features| super::airplay_needs_fairplay(Some(features));
+        assert!(f("0x5A7FFFF7,0x1E"), "Apple TV 3");
+        assert!(!f("0x7F8AD0,0x38BCF46"), "Samsung");
+        assert!(!f("0x4A7FCFD5,0x38174FDE"), "Mac");
+        assert!(!f("0x4A7FDFD5,0x3C177FDE"), "Apple TV 4K");
+        assert!(!f("0x445F8A00,0x1C340"), "speaker");
+        assert!(!super::airplay_needs_fairplay(None));
     }
 
     #[test]

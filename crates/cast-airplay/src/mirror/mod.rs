@@ -429,6 +429,10 @@ fn open(
         Err(Refusal::Shape(_)) => setup
             .negotiate(connect(address, access)?, Order::StreamFirst)
             .map_err(|refusal| match refusal {
+                // Paired and refused twice: on an Apple TV the missing piece is likely FairPlay.
+                Refusal::Shape(_) if info.as_ref().is_some_and(crate::apple_tv) => {
+                    apple_tv_refused()
+                }
                 Refusal::Shape(error) | Refusal::Final(error) => error,
                 Refusal::NoClock => rejected(),
             })?,
@@ -1177,6 +1181,13 @@ fn refused(status: u16) -> CastError {
             message: "La TV sta già ricevendo da un altro dispositivo AirPlay.",
         },
         _ => rejected(),
+    }
+}
+
+fn apple_tv_refused() -> CastError {
+    CastError {
+        code: ErrorCode::ReceiverRejected,
+        message: "Questa Apple TV ha rifiutato lo schermo: probabilmente richiede FairPlay di Apple, non compatibile.",
     }
 }
 

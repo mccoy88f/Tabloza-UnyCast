@@ -29,6 +29,18 @@ Stream ─┬─ HLS live su HTTP (solo LAN, percorso casuale) ─► Default Me
 
 `mirror(endpoint, &stream)` sceglie da solo: su Google Cast prova Cast Streaming e, se il ricevitore lo rifiuta, ripiega su HLS; su AirPlay passa al ricevitore la playlist HLS, con partenza un segmento dietro la diretta. Questo vale per i ricevitori AirPlay 1: Apple TV meno recenti e app ricevitore (per esempio su Android TV), anche quando chiedono un PIN solo per la duplicazione dello schermo. I ricevitori AirPlay 2 (`srcvers` 300 o più) ricevono invece la duplicazione cifrata dello schermo, H.264 e audio ALAC con 250 ms di ritardo predefinito, se la annunciano senza FairPlay di Apple, come fanno le TV Samsung, LG o TCL, oppure se sono Mac: lì bisogna premere «Accetta» nella notifica AirPlay entro 15 secondi. Di solito chiedono una volta il codice mostrato sulla TV: `airplay_pair_start` ([note](docs/airplay2-sessione.md)). Le Apple TV recenti annunciano le stesse funzioni dei Mac e ricevono la stessa sessione, non ancora provata su una vera. La discovery segna come non supportati i ricevitori senza video/HLS. La libreria si presenta ai ricevitori come «Tabloza UnyCast» (`cast_core::SENDER_NAME`). Lo stesso `Stream` può alimentare più ricevitori insieme. Audio e video si codificano una volta sola: il ricevitore Cast Streaming accetta l'AAC ADTS usato anche dall'HLS.
 
+### Impostazioni sul ricevitore AirPlay
+
+Mittente e ricevitore devono stare sulla stessa rete. Per i Mac servono macOS 12 o successivo e il ricevitore attivo.
+
+| Ricevitore | Impostazione |
+|---|---|
+| **Mac** (provato, macOS 26) | Impostazioni di Sistema → Generali → AirDrop e Continuity (o AirDrop e Handoff): **Ricevitore AirPlay** attivo e **Consenti AirPlay per** su **Chiunque utilizzi la stessa rete**. «Utente attuale» accetta solo dispositivi con lo stesso account Apple. La password è facoltativa (`airplay_password`). A ogni avvio premere «Accetta» entro 15 secondi |
+| **TV Samsung, LG, TCL…** (provata una Samsung TU7000) | Nelle impostazioni AirPlay: AirPlay attivo e richiesta del codice su **Solo la prima volta** |
+| **Apple TV recenti** (mai provate) | Impostazioni → AirPlay e Apple Home → **Accesso**: **Tutte le persone sulla stessa rete** |
+
+**FairPlay.** UnyCast non lo usa, e queste impostazioni non lo disattivano: decidono solo chi può collegarsi. Nessun bit dice che è obbligatorio: il bit 14 di `features` dice che il ricevitore lo conosce, e lo annunciano anche i Mac, che funzionano senza. Chi annuncia la duplicazione (bit 7) e FairPlay senza l'abbinamento HomeKit (bit 46) non ha altra strada: la discovery lo segna `unsupported` con `reason: "fair-play"`. Le Apple TV recenti annunciano entrambi, quindi si può solo provare; tutti i progetti che abbiamo trovato funzionanti lì eseguono FairPlay.
+
 ## Provare
 
 ```sh

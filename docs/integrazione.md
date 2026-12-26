@@ -94,6 +94,8 @@ La discovery legge `features` dal record TXT e segna come non supportati i ricev
 
 Le TV con AirPlay integrato non accettano il video da URL, ma quelle che annunciano la duplicazione dello schermo senza FairPlay di Apple la ricevono da `mirror`, con lo stesso `Stream`: la discovery indica `Mirror` da provare e `Media` non supportato. Funziona anche sui Mac, che annunciano FairPlay ma non lo pretendono: bisogna premere «Accetta» nella notifica AirPlay entro 15 secondi, altrimenti `mirror` restituisce `ReceiverRejected`. Le Apple TV recenti (4K) annunciano le stesse funzioni dei Mac e ricevono la stessa sessione, **mai provata su una vera**; quelle con AirPlay 1 ricevono il video da URL.
 
+Un ricevitore con lo schermo che si apre solo con FairPlay ha `Mirror` `unsupported` e `reason: "fair-play"`: l'host può mostrarlo come «non compatibile» invece di nasconderlo come un altoparlante. Le impostazioni da controllare sui ricevitori sono nel [README](../README.it.md#impostazioni-sul-ricevitore-airplay).
+
 **Stato: provato su una Samsung serie TU7000 (2020), che non chiedeva codici. L'abbinamento con codice è provato solo con il ricevitore simulato.**
 
 Di solito la TV chiede un codice. L'abbinamento si fa una volta e restituisce credenziali da conservare come una password, perché contengono una chiave privata:

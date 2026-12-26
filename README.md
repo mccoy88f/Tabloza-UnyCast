@@ -29,6 +29,18 @@ Stream ─┬─ live HLS over HTTP (LAN only, random path) ─► Default Media
 
 `mirror(endpoint, &stream)` picks the transport: on Google Cast it tries Cast Streaming and falls back to HLS if the receiver refuses; on AirPlay it hands the HLS playlist to the receiver, starting one segment behind the live edge. This covers AirPlay 1 receivers: older Apple TVs and receiver apps (for example on Android TV), also when they ask a PIN for mirroring only. AirPlay 2 receivers (`srcvers` 300 or more) get encrypted screen mirroring instead, H.264 and ALAC sound with a default delay of 250 ms, if they announce it without Apple FairPlay, as TVs from Samsung, LG or TCL do, or if they are Macs: someone has 15 seconds to press Accept in the AirPlay notification. They usually want the code shown on the TV once: `airplay_pair_start` ([notes](docs/airplay2-sessione.md)). Recent Apple TVs announce the same features as Macs and get the same session, not tried on a real one yet. Discovery marks receivers without video/HLS support as unsupported. The library announces itself to receivers as «Tabloza UnyCast» (`cast_core::SENDER_NAME`). One `Stream` can feed several receivers at once. Audio and video are encoded once: the Cast Streaming receiver accepts the same AAC ADTS frames used for HLS.
 
+### Settings on the AirPlay receiver
+
+Sender and receiver must be on the same network. Macs need macOS 12 or later and the receiver turned on.
+
+| Receiver | Setting |
+|---|---|
+| **Mac** (tried, macOS 26) | System Settings → General → AirDrop & Continuity (or AirDrop & Handoff): **AirPlay Receiver** on and **Allow AirPlay for** set to **Anyone on the Same Network**. “Current User” only accepts devices with the same Apple Account. The password is optional (`airplay_password`). Press Accept within 15 seconds at every start |
+| **Samsung, LG, TCL… TVs** (tried a Samsung TU7000) | In the AirPlay settings: AirPlay on, and the code required **First time only** |
+| **Recent Apple TVs** (never tried) | Settings → AirPlay and Apple Home → **Allow Access**: **Anyone on the Same Network** |
+
+**FairPlay.** UnyCast does not use it, and these settings do not turn it off: they only decide who may connect. No bit says it is mandatory: bit 14 of `features` says the receiver knows it, and Macs announce it too and work without. A receiver that announces mirroring (bit 7) and FairPlay without HomeKit pairing (bit 46) has no other way in: discovery marks it `unsupported` with `reason: "fair-play"`. Recent Apple TVs announce both, so the attempt decides; every project we found working there runs FairPlay.
+
 ## Try it
 
 ```sh

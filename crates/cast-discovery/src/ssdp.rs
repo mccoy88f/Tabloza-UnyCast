@@ -140,6 +140,7 @@ fn parse_response(packet: &[u8], source: Ipv4Addr) -> Option<Device> {
                 mode: Mode::Media,
                 support: Support::Unknown,
                 audio: None,
+                reason: None,
             }],
         }],
         id,

@@ -576,6 +576,7 @@ mod tests {
             mode: Mode::Media,
             support: Support::Unsupported,
             audio: None,
+            reason: None,
         }];
         let device = Device {
             id: "receiver".into(),

@@ -841,6 +841,18 @@ fn asks_a_mac_only_once_when_declined() {
     assert_eq!(setups, 1);
 }
 
+#[test]
+fn says_an_apple_tv_may_want_fairplay() {
+    let tv = Tv::start(Behaviour {
+        apple_tv: Some(AppleTv::ClockAtOnce),
+        declined: true,
+        ..Default::default()
+    });
+    let error = start(tv.address, Some(&tv.pair()), None).err().unwrap();
+    assert_eq!(error.code, ErrorCode::ReceiverRejected);
+    assert!(error.message.contains("FairPlay"), "{}", error.message);
+}
+
 fn apple_tv(kind: AppleTv) -> Tv {
     Tv::start(Behaviour {
         apple_tv: Some(kind),
@@ -1023,6 +1035,7 @@ fn samsung_endpoint(tv: &Tv) -> unycast::Endpoint {
             mode: unycast::Mode::Media,
             support: unycast::Support::Unsupported,
             audio: None,
+            reason: None,
         }],
     }
 }
