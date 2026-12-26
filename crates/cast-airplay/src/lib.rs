@@ -620,6 +620,11 @@ fn pair_begin(address: SocketAddr, screen: bool) -> Result<PinPairing, CastError
             code: ErrorCode::UnsupportedMode,
             message: "Il ricevitore AirPlay non mostra un PIN per l'abbinamento.",
         }),
+        // Not even a code opens it: its settings leave us out (a Mac open to its own user only).
+        403 | 470 => Err(CastError {
+            code: ErrorCode::ReceiverRejected,
+            message: "Il ricevitore AirPlay non accetta questo dispositivo: nelle sue impostazioni AirPlay consenti l'accesso a «Chiunque utilizzi la stessa rete».",
+        }),
         status => Err(status_error(status)),
     }
 }

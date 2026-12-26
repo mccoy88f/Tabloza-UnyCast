@@ -32,6 +32,8 @@ Sulla Samsung sono confermati la parte finale del record `avcC` (`02 00 00 00`),
 
 macOS 26 annuncia FairPlay (bit 14, `features` `0x4A7FCFD5,0x38174FDE`) ma accetta la sessione descritta sopra senza `/fp-setup`: la chiave del video deriva dal segreto dell'abbinamento. Il primo `SETUP` resta in attesa finché l'utente non preme «Accetta» nella notifica; dopo 15 secondi, o con «Rifiuta», risponde 400 (nei log di ControlCenter: `User denied AirPlay connection`). Per questo ai Mac non si ripropone la sessione nell'altro ordine: comparirebbe una seconda notifica.
 
+Sul Mac «Consenti AirPlay per» deve essere «Chiunque utilizzi la stessa rete» o «Tutti»: con «Utente attuale» passano solo i dispositivi con lo stesso account Apple ([Apple](https://support.apple.com/guide/mac-help/mchl6a407f99/mac)), e noi non lo siamo. Non c'entra FairPlay. A un 403 su `/pair-pin-start` la libreria risponde indicando questa impostazione; che sia proprio 403 la risposta con «Utente attuale» è dedotto, non provato.
+
 Provato il 26 dicembre 2026 su MacBook Air M1, macOS 26.6.2 (`sourceVersion` 960.13.1), con mittente sullo stesso Mac.
 
 ### Apple TV recenti (da provare)
