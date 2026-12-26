@@ -53,6 +53,7 @@ const binary = {
 const staging = mkdtempSync(join(artifacts, 'native-'));
 try {
   copyFileSync(join(cargoTarget, target, 'release', binary), join(staging, 'unycast.node'));
+  copyFileSync(join(npmDirectory, 'LICENSE'), join(staging, 'LICENSE'));
   writeFileSync(join(staging, 'package.json'), JSON.stringify({
     name,
     version: manifest.version,

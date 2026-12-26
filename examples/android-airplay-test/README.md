@@ -4,9 +4,9 @@ APK **usa e getta** per provare UnyCast sulle TV con AirPlay, soprattutto le Sam
 
 | Ricevitore | Cosa prova |
 |---|---|
-| TV AirPlay 2 senza FairPlay | Duplicazione cifrata |
+| TV AirPlay 2 senza FairPlay, Mac, Apple TV recenti (da provare) | Duplicazione cifrata |
 | AirPlay 1 | Video da indirizzo (HLS servito dal telefono) |
-| Apple TV e Mac con FairPlay | Solo il video da indirizzo, per verificare se parte |
+| Apple TV meno recenti con FairPlay | Solo il video da indirizzo, per verificare se parte |
 
 Il rapporto contiene modello di telefono e TV, passaggi ed errori. Non contiene nomi, indirizzi IP, codici o chiavi. Le credenziali dell'abbinamento restano nell'app: «Dimentica gli abbinamenti» le cancella.
 

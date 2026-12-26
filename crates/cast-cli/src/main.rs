@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] [--delay-ms MS] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast airplay pair ENDPOINT_ID --json   (chiede il PIN mostrato sulla TV)\n     unycast --help\n\nCredenziali AirPlay salvate: variabile d'ambiente UNYCAST_AIRPLAY_CREDENTIALS.";
+const USAGE: &str = "Uso: unycast discover --json [--protocol google-cast|dlna|airplay|all]\n     unycast media probe ENDPOINT_ID --json\n     unycast media play ENDPOINT_ID URL_MEDIA --mime TIPO --duration SECONDI --json\n     unycast dlna probe URL --json\n     unycast dlna play URL_DESCRITTORE URL_MEDIA --duration SECONDI [--mime TIPO] --json\n     unycast stream ENDPOINT_ID|local FILE_H264 FILE_AAC --duration SECONDI [--replace] [--live FPS] [--segment-ms MS] [--behind N] [--transport auto|streaming|hls] [--delay-ms MS] --json\n     unycast cast-streaming ENDPOINT_ID FILE_H264 FILE_AAC --duration SECONDI [--replace] --json\n     unycast airplay pair ENDPOINT_ID --json   (chiede il PIN mostrato sulla TV)\n     unycast --help\n\nCredenziali AirPlay salvate: variabile d'ambiente UNYCAST_AIRPLAY_CREDENTIALS.\nPassword del ricevitore AirPlay: variabile d'ambiente UNYCAST_AIRPLAY_PASSWORD.";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn main() -> ExitCode {
@@ -416,6 +416,7 @@ fn stream_files(
             replace_running_app: replace,
             transport,
             airplay_credentials: airplay_credentials(),
+            airplay_password: airplay_password(),
             target_delay_ms: delay_ms,
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
@@ -566,6 +567,7 @@ fn stream_live(
             replace_running_app: replace,
             transport,
             airplay_credentials: airplay_credentials(),
+            airplay_password: airplay_password(),
             target_delay_ms: delay_ms,
         };
         let mut session = unycast::mirror_with(&endpoint, &stream, options)?;
@@ -745,6 +747,13 @@ fn airplay_credentials() -> Option<String> {
     std::env::var("UNYCAST_AIRPLAY_CREDENTIALS")
         .ok()
         .filter(|value| !value.trim().is_empty())
+}
+
+/// Password of the AirPlay receiver, from the environment for the same reason.
+fn airplay_password() -> Option<String> {
+    std::env::var("UNYCAST_AIRPLAY_PASSWORD")
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 /// PIN pairing: the TV shows a code, the user types it here, the credentials are printed.

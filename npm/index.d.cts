@@ -7,7 +7,7 @@ export type StopOutcome = 'stopped' | 'already-idle' | 'source-changed';
 
 export type CastErrorCode = 'DiscoveryDenied' | 'NetworkUnreachable' | 'Timeout'
   | 'UnsupportedMode' | 'InvalidEndpoint' | 'InvalidSource' | 'SessionConflict'
-  | 'ReceiverRejected' | 'PairingRequired' | 'Internal';
+  | 'ReceiverRejected' | 'PairingRequired' | 'PasswordRequired' | 'Internal';
 
 export interface CastError {
   code: CastErrorCode;
@@ -91,9 +91,10 @@ export function createStream(options?: { segmentMs?: number; window?: number }):
 /**
  * `transport`: 'auto' (Cast Streaming or AirPlay 2 mirroring, else HLS), 'streaming' or 'hls'.
  * `airplayCredentials`: from `airplayPairStart`. Without them a TV that wants a code fails with
- * `PairingRequired`. `targetDelayMs` (AirPlay 2, 50-2000, default 250): capture to playback.
+ * `PairingRequired`. `airplayPassword`: password of the receiver, needed at every session; without
+ * it a protected receiver fails with `PasswordRequired`. `targetDelayMs` (AirPlay 2, 50-2000, default 250): capture to playback.
  */
-export function mirror(endpoint: Endpoint, stream: Stream, options?: { replaceRunningApp?: boolean; transport?: 'auto' | 'streaming' | 'hls'; airplayCredentials?: string; targetDelayMs?: number }): Promise<Session>;
+export function mirror(endpoint: Endpoint, stream: Stream, options?: { replaceRunningApp?: boolean; transport?: 'auto' | 'streaming' | 'hls'; airplayCredentials?: string; airplayPassword?: string; targetDelayMs?: number }): Promise<Session>;
 
 export interface AirPlayPairing {
   /** Code shown on the TV. Returns credentials holding a private key: store them safely. */

@@ -111,7 +111,7 @@ L'host deve fornire anche **Opus** (WebCodecs `AudioEncoder` lo supporta).
   richiesto dalla TV è praticabile senza componenti Apple.
 - **Duplicazione AirPlay**: possibile sulle TV che non chiedono FairPlay (Samsung, LG, TCL), con
   abbinamento e cifratura: vedi [airplay2-sessione](airplay2-sessione.md). Provata su una Samsung TU7000.
-  Apple TV e Mac chiedono FairPlay e restano fuori.
+  I Mac lo annunciano ma funzionano senza (macOS 26). Le Apple TV recenti sono da provare.
 
 ## 6. Ordine di lavoro
 

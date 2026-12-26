@@ -201,20 +201,29 @@ fn airplay2(srcvers: Option<&str>) -> bool {
         .is_some_and(|major| major >= 300)
 }
 
-/// Support for AirPlay 2 screen mirroring: announced (bit 7) and without Apple FairPlay (bit 14).
+/// Support for AirPlay 2 screen mirroring: announced (bit 7), and without Apple FairPlay (bit 14)
+/// or with HomeKit pairing (bit 46), as Macs and recent Apple TVs.
 fn airplay_mirroring_support(features: Option<&str>) -> Support {
-    let low = features.and_then(airplay_features);
-    if low.is_some_and(|low| low & (1 << 7) != 0 && low & (1 << 14) == 0) {
+    let bit = |features: u64, n: u32| features & (1 << n) != 0;
+    if features
+        .and_then(airplay_features)
+        .is_some_and(|f| bit(f, 7) && (!bit(f, 14) || bit(f, 46)))
+    {
         Support::Unknown
     } else {
         Support::Unsupported
     }
 }
 
-/// Low word of the `features` record (`0x7F8AD0,0x38BCF46`).
+/// The `features` record, low word first (`0x7F8AD0,0x38BCF46`).
 fn airplay_features(features: &str) -> Option<u64> {
-    let low = features.split(',').next()?.trim();
-    u64::from_str_radix(low.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+    let word = |text: &str| {
+        let text = text.trim();
+        u64::from_str_radix(text.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+    };
+    let (low, high) = features.split_once(',').unwrap_or((features, "0"));
+    // An unreadable second word says nothing about the first.
+    Some(word(high).unwrap_or(0) << 32 | word(low)?)
 }
 
 /// Support for AirPlay video from a URL, from the `features` and `pw` TXT records.
@@ -336,16 +345,14 @@ mod tests {
     }
 
     #[test]
-    fn offers_mirroring_to_airplay2_receivers_without_fairplay() {
-        let f = airplay_mirroring_support;
-        assert_eq!(f(Some("0x7F8AD0,0x38BCF46")), Support::Unknown, "Samsung");
-        assert_eq!(f(Some("0x5A7FFFF7,0x1E")), Support::Unsupported, "FairPlay");
-        assert_eq!(
-            f(Some("0x445F8A00,0x1C340")),
-            Support::Unsupported,
-            "speaker"
-        );
-        assert_eq!(f(None), Support::Unsupported);
+    fn offers_mirroring_to_airplay2_receivers() {
+        let f = |features| airplay_mirroring_support(Some(features));
+        assert_eq!(f("0x7F8AD0,0x38BCF46"), Support::Unknown, "Samsung");
+        assert_eq!(f("0x4A7FCFD5,0x38174FDE"), Support::Unknown, "Mac");
+        assert_eq!(f("0x4A7FDFD5,0x3C177FDE"), Support::Unknown, "Apple TV 4K");
+        assert_eq!(f("0x5A7FFFF7,0x1E"), Support::Unsupported, "Apple TV 3");
+        assert_eq!(f("0x445F8A00,0x1C340"), Support::Unsupported, "speaker");
+        assert_eq!(airplay_mirroring_support(None), Support::Unsupported);
     }
 
     #[test]

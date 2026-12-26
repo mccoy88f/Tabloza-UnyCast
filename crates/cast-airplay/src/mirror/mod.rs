@@ -4,9 +4,11 @@
 //! The session is set up with RTSP requests on the encrypted control connection: the session
 //! itself with NTP timing, a sound stream (type 96) and a video stream (type 110). Video goes
 //! over TCP, sound over UDP. The receiver reads our clock over UDP, so incoming UDP must be
-//! allowed. Receivers that announce FairPlay (Apple TVs, Macs) are refused.
+//! allowed. Macs announce FairPlay yet take the same session without it, once someone accepts
+//! the request on their screen. Recent Apple TVs announce the same features and get the same
+//! session, not tried on a real one yet; older ones, without HomeKit pairing, are refused.
 //!
-//! Protocol details follow the MIT-licensed MirrorBridge project (see THIRD_PARTY_NOTICES).
+//! Protocol details follow the MirrorBridge project (see THIRD_PARTY_NOTICES).
 
 mod audio;
 mod clock;
@@ -15,7 +17,8 @@ mod video;
 use crate::bplist::{self, Value, dict};
 use crate::secure::{Secure, derive};
 use crate::{
-    Connection, Credentials, Rtsp, device_id, internal, new_session_id, rejected, unreachable,
+    Connection, Credentials, Rtsp, device_id, internal, new_session_id, password_required,
+    rejected, unreachable, wants_password,
 };
 use audio::Sound;
 use cast_core::{CastError, ErrorCode, PlaybackState, StopOutcome};
@@ -37,6 +40,8 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(250);
 /// A receiver that cannot read our clock shows nothing.
 const CLOCK_GRACE: Duration = Duration::from_secs(10);
+/// How long the receiver may take to name its own clock.
+const CLOCK_NAME_WAIT: Duration = Duration::from_secs(2);
 /// Pictures this late are dropped up to the next keyframe.
 const MAX_LATE: u64 = 1_000_000_000;
 /// Small kernel buffer: a slow receiver must show up here, not as seconds of queued video.
@@ -46,18 +51,31 @@ const UDP_PORTS: std::ops::Range<u16> = 7880..7890;
 
 const FEATURE_SCREEN: u64 = 1 << 7;
 const FEATURE_FAIRPLAY: u64 = 1 << 14;
+const FEATURE_PTP: u64 = 1 << 41;
+const FEATURE_HOMEKIT_PAIRING: u64 = 1 << 46;
 
 /// Delay between capture and playback when the host names none.
 pub const DEFAULT_DELAY: Duration = Duration::from_millis(250);
 const DELAYS: std::ops::RangeInclusive<Duration> =
     Duration::from_millis(50)..=Duration::from_secs(2);
 
-/// Whether feature bits announce screen mirroring without FairPlay.
+/// Whether a receiver may take screen mirroring without FairPlay: its feature bits do not ask
+/// for it, or it has HomeKit pairing (Macs, recent Apple TVs), whose secret encrypts the video.
 pub fn supported_by(features: u64) -> bool {
-    features & FEATURE_SCREEN != 0 && features & FEATURE_FAIRPLAY == 0
+    features & FEATURE_SCREEN != 0 && (features & FEATURE_FAIRPLAY == 0 || apple(features))
 }
 
-fn features(info: &Value) -> Option<u64> {
+/// Macs and recent Apple TVs.
+pub(crate) fn apple(features: u64) -> bool {
+    features & FEATURE_FAIRPLAY != 0 && features & FEATURE_HOMEKIT_PAIRING != 0
+}
+
+/// `MacBookAir10,1`, `Macmini9,1`, `Mac14,2`, `iMac21,1`.
+fn is_mac(model: Option<&str>) -> bool {
+    model.is_some_and(|model| model.starts_with("Mac") || model.starts_with("iMac"))
+}
+
+pub(crate) fn features(info: &Value) -> Option<u64> {
     match info.get("features")? {
         Value::Int(value) => Some(*value),
         Value::Text(text) => parse_features(text),
@@ -101,6 +119,7 @@ struct Shared {
     end: Mutex<Option<End>>,
     wake: Condvar,
     clock_requests: AtomicU64,
+    timeline: clock::Timeline,
     keyframe_wanted: AtomicBool,
     pictures_sent: AtomicU64,
 }
@@ -282,6 +301,8 @@ struct Accepted {
 enum Refusal {
     /// The shape of the first request: worth trying the other order.
     Shape(CastError),
+    /// Asked for the receiver's clock, it named none.
+    NoClock,
     Final(CastError),
 }
 
@@ -291,29 +312,58 @@ impl From<CastError> for Refusal {
     }
 }
 
-/// Start mirroring. Without `credentials` only receivers that ask for no code accept; the others
-/// report `PairingRequired`.
-pub fn start(
+/// What the user gave to enter a receiver.
+#[derive(Clone, Copy, Default)]
+pub struct Access<'a> {
+    /// Saved pairing, for receivers that show a code.
+    pub credentials: Option<&'a Credentials>,
+    /// Password of the receiver, wanted at every session. Ignored if it asks for none.
+    pub password: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a Credentials>> for Access<'a> {
+    fn from(credentials: Option<&'a Credentials>) -> Self {
+        Self {
+            credentials,
+            password: None,
+        }
+    }
+}
+
+/// Start mirroring. Without credentials only receivers that ask for no code accept; the others
+/// report `PairingRequired`, or `PasswordRequired` if they are protected by a password.
+pub fn start<'a>(
     address: SocketAddr,
-    credentials: Option<&Credentials>,
+    access: impl Into<Access<'a>>,
     delay: Option<Duration>,
 ) -> Result<Mirroring, CastError> {
+    let mut access = access.into();
+    // A password saved before the owner removed it must not lock the user out.
+    if access.password.is_some() && wants_password(address) == Some(false) {
+        access.password = None;
+    }
     let delay = delay
         .unwrap_or(DEFAULT_DELAY)
         .clamp(*DELAYS.start(), *DELAYS.end());
     let shared = Arc::new(Shared::default());
-    let result = open(address, credentials, delay, &shared);
+    let result = open(address, access, delay, &shared);
     if result.is_err() {
         shared.halt();
     }
     result
 }
 
-fn connect(
-    address: SocketAddr,
-    credentials: Option<&Credentials>,
-) -> Result<Connection, CastError> {
-    let mut connection = Connection::authenticated(address, credentials)?;
+fn connect(address: SocketAddr, access: Access) -> Result<Connection, CastError> {
+    let mut connection = match access.password {
+        Some(password) => Connection::with_password(address, password)?,
+        None => Connection::authenticated(address, access.credentials).map_err(|error| {
+            if error.code == ErrorCode::PairingRequired && wants_password(address) == Some(true) {
+                password_required()
+            } else {
+                error
+            }
+        })?,
+    };
     connection.rtsp = Some(Rtsp {
         dacp_id: format!("{:016X}", random_u64()?),
         active_remote: random_u64()? as u32,
@@ -323,13 +373,18 @@ fn connect(
 
 fn open(
     address: SocketAddr,
-    credentials: Option<&Credentials>,
+    access: Access,
     delay: Duration,
     shared: &Arc<Shared>,
 ) -> Result<Mirroring, CastError> {
-    let mut connection = connect(address, credentials)?;
+    let mut connection = connect(address, access)?;
     let info = connection.request("GET", "/info", &new_session_id()?, None, &[])?;
-    if let Some(features) = bplist::decode(&info.raw).as_ref().and_then(features)
+    let info = bplist::decode(&info.raw);
+    let model = info
+        .as_ref()
+        .and_then(|info| info.get("model"))
+        .and_then(Value::text);
+    if let Some(features) = info.as_ref().and_then(features)
         && !supported_by(features)
     {
         return Err(if features & FEATURE_FAIRPLAY != 0 {
@@ -347,20 +402,38 @@ fn open(
     )?;
     let mut setup = Setup {
         address,
-        credentials,
+        credentials: access.credentials,
         delay,
         ports: &ports,
         shared,
+        // Not on Macs: there the clock it names and the dates of its answers have different
+        // origins, and pictures would never be due. They read ours without trouble.
+        receiver_clock: info.as_ref().is_some_and(|info| {
+            crate::apple_tv(info) && features(info).is_some_and(|f| f & FEATURE_PTP != 0)
+        }),
     };
-    let mut accepted = match setup.negotiate(connection, Order::SessionFirst) {
+    shared.timeline.want(setup.receiver_clock);
+    let mut first = setup.negotiate(connection, Order::SessionFirst);
+    if matches!(first, Err(Refusal::NoClock)) {
+        trace("the receiver does not name its clock: trying again with ours");
+        setup.receiver_clock = false;
+        shared.timeline.want(false);
+        first = setup.negotiate(connect(address, access)?, Order::SessionFirst);
+    }
+    let mut accepted = match first {
         Ok(accepted) => accepted,
+        // A Mac takes this order: it refuses when the request on its screen is declined or
+        // expires (15 seconds), and trying again would only ask a second time.
+        Err(Refusal::Shape(_)) if is_mac(model) => return Err(declined()),
         // The receiver may close the connection after a refusal: start again on a new one.
         Err(Refusal::Shape(_)) => setup
-            .negotiate(connect(address, credentials)?, Order::StreamFirst)
+            .negotiate(connect(address, access)?, Order::StreamFirst)
             .map_err(|refusal| match refusal {
                 Refusal::Shape(error) | Refusal::Final(error) => error,
+                Refusal::NoClock => rejected(),
             })?,
         Err(Refusal::Final(error)) => return Err(error),
+        Err(Refusal::NoClock) => return Err(rejected()),
     };
 
     let video = connect_video(SocketAddr::new(address.ip(), accepted.video_port))?;
@@ -442,6 +515,8 @@ struct Setup<'a> {
     delay: Duration,
     ports: &'a Ports,
     shared: &'a Arc<Shared>,
+    /// Use the receiver's clock (PTP) instead of having it read ours (NTP).
+    receiver_clock: bool,
 }
 
 impl Setup<'_> {
@@ -459,7 +534,7 @@ impl Setup<'_> {
         SystemRandom::new().fill(&mut key).map_err(|_| internal())?;
         let sound = self.sound_stream(sound_id, &key);
         let video = self.video_stream(video_id, &connection)?;
-        let mut body = self.session_fields(&session);
+        let mut body = self.session_fields(&session, &connection)?;
         let mut answers = Vec::new();
 
         if order == Order::SessionFirst {
@@ -475,6 +550,10 @@ impl Setup<'_> {
             _ => Refusal::Final(error),
         })?;
         self.answered(&first, &connection, &mut events);
+        if self.receiver_clock && !self.find_clock(&first) {
+            let _ = connection.request("TEARDOWN", &sound_uri, &session, None, &[]);
+            return Err(Refusal::NoClock);
+        }
         answers.push(first);
         let mut rest = vec![(&video_uri, video)];
         if order == Order::SessionFirst {
@@ -533,10 +612,36 @@ impl Setup<'_> {
                 &[],
             )
             .map_err(|error| (None, error))?;
+        if let Some(ms) = response.clock_ms {
+            self.shared.timeline.read(ms, clock::now());
+        }
         if !(200..300).contains(&response.status) {
             return Err((Some(response.status), refused(response.status)));
         }
         Ok(bplist::decode(&response.raw).unwrap_or(Value::Dict(Vec::new())))
+    }
+
+    /// The receiver names its clock in the answer to the session SETUP, or a little later in an
+    /// event while the clock starts.
+    fn find_clock(&self, answer: &Value) -> bool {
+        let timeline = &self.shared.timeline;
+        let Some(peer) = answer.get("timingPeerInfo") else {
+            return false;
+        };
+        if let Some(id) = peer.get("ClockID").and_then(Value::int)
+            && id != 0
+        {
+            timeline.follow(id);
+        }
+        let deadline = Instant::now() + CLOCK_NAME_WAIT;
+        while timeline.id() == 0 && Instant::now() < deadline {
+            self.shared.pause(Duration::from_millis(20));
+        }
+        let found = timeline.id() != 0 && timeline.has_readings();
+        if found {
+            trace("times are on the receiver's clock");
+        }
+        found
     }
 
     /// Some receivers wait for these before they answer the next SETUP.
@@ -555,13 +660,17 @@ impl Setup<'_> {
         }
     }
 
-    fn session_fields(&self, session: &str) -> Vec<(String, Value)> {
+    fn session_fields(
+        &self,
+        session: &str,
+        connection: &Connection,
+    ) -> Result<Vec<(String, Value)>, CastError> {
         let device = match self.credentials {
             // The same sender for the receiver as long as the pairing lasts.
             Some(credentials) => stable_device_id(credentials),
             None => device_id().to_owned(),
         };
-        [
+        let mut fields = vec![
             ("deviceID", Value::Text(device.clone())),
             ("isScreenMirroringSession", Value::Bool(true)),
             ("macAddress", Value::Text(device)),
@@ -570,12 +679,29 @@ impl Setup<'_> {
             ("osBuildVersion", "10.0".into()),
             ("sessionUUID", session.into()),
             ("sourceVersion", "980.71.1".into()),
-            ("timingProtocol", "NTP".into()),
-            ("timingPort", Value::Int(self.ports.timing_port.into())),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect()
+        ];
+        if self.receiver_clock {
+            let local = connection.socket.local_addr().map_err(|_| internal())?;
+            let peer = dict([
+                (
+                    "Addresses",
+                    Value::Array(vec![local.ip().to_string().as_str().into()]),
+                ),
+                ("DeviceType", Value::Int(0)),
+                ("ID", new_session_id()?.as_str().into()),
+                ("SupportsClockPortMatchingOverride", Value::Bool(true)),
+            ]);
+            fields.push(("timingPeerInfo", peer.clone()));
+            fields.push(("timingPeerList", Value::Array(vec![peer])));
+            fields.push(("timingProtocol", "PTP".into()));
+        } else {
+            fields.push(("timingPort", Value::Int(self.ports.timing_port.into())));
+            fields.push(("timingProtocol", "NTP".into()));
+        }
+        Ok(fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect())
     }
 
     /// ALAC, 44.1 kHz, 16-bit stereo.
@@ -731,7 +857,7 @@ fn serve_resends(
     })
 }
 
-/// The receiver's own requests: acknowledged, none needs anything from us.
+/// The receiver's own requests: acknowledged. Only a change of its clock matters to us.
 fn serve_events(
     address: SocketAddr,
     mut channel: Secure,
@@ -767,7 +893,11 @@ fn serve_events(
                 return;
             }
             while let Some((cseq, length)) = event_request(&inbox) {
-                inbox.drain(..length);
+                let request: Vec<u8> = inbox.drain(..length).collect();
+                trace_event(&request);
+                if let Some(id) = renamed_clock(&request) {
+                    shared.timeline.follow(id);
+                }
                 let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n");
                 if socket.write_all(&channel.seal(reply.as_bytes())).is_err() {
                     return;
@@ -775,6 +905,26 @@ fn serve_events(
             }
         }
     })
+}
+
+fn trace_event(request: &[u8]) {
+    if crate::debugging()
+        && let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n")
+        && let Some(body) = bplist::decode(&request[end + 4..])
+    {
+        trace(&format!("event {}", body.outline()));
+    }
+}
+
+/// The clock named by a complete `updateTimingPeerInfo` request.
+fn renamed_clock(request: &[u8]) -> Option<u64> {
+    let body = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let body = bplist::decode(&request[body..])?;
+    if body.get("type")?.text()? != "updateTimingPeerInfo" {
+        return None;
+    }
+    let id = body.get("timingPeerInfo")?.get("ClockID")?.int()?;
+    (id != 0).then_some(id)
 }
 
 /// CSeq and total length of a complete request at the start of `inbox`.
@@ -809,7 +959,7 @@ fn send_video(
             let next = queue.next(POLL);
             let picture = next.is_some();
             if let Some((picture, due)) = next {
-                let time = clock::fixed(due);
+                let time = clock::fixed(shared.timeline.at(due));
                 if let Some(parameters) = &picture.parameters
                     && sent.as_ref() != Some(parameters)
                 {
@@ -822,7 +972,7 @@ fn send_video(
                 if sent.is_none() {
                     continue;
                 }
-                let Some(packet) = sealer.packet(&picture, time) else {
+                let Some(packet) = sealer.packet(&picture, time, shared.timeline.id()) else {
                     return shared.finish(End::Lost);
                 };
                 out.extend(packet);
@@ -877,15 +1027,15 @@ fn send_feedback(
             }
             // A late answer would be taken for the next one: one failure ends the session.
             let asked = Instant::now();
-            if connection
-                .request("POST", "/feedback", &session, None, &[])
-                .is_err()
-            {
+            let Ok(answer) = connection.request("POST", "/feedback", &session, None, &[]) else {
                 return shared.finish(if asked.elapsed() < REQUEST_TIMEOUT {
                     End::Closed
                 } else {
                     End::Lost
                 });
+            };
+            if let Some(ms) = answer.clock_ms {
+                shared.timeline.read(ms, clock::now());
             }
             drop(connection);
             shared.pause(FEEDBACK_EVERY);
@@ -930,7 +1080,9 @@ impl Mirroring {
             let outgoing = sound.push(adts_frame, captured);
             drop(sound);
             if let Some(sync) = outgoing.sync {
-                let _ = output.control.send_to(&sync, output.control_to);
+                let _ = output
+                    .control
+                    .send_to(&sync.packet(&self.shared.timeline), output.control_to);
             }
             for packet in outgoing.packets {
                 let _ = output.data.send_to(&packet, output.data_to);
@@ -958,7 +1110,9 @@ impl Mirroring {
             Some(End::Lost) => return Ok(PlaybackState::Failed),
             None => {}
         }
-        if self.shared.clock_requests.load(Ordering::Relaxed) == 0 {
+        // On the receiver's clock nobody reads ours.
+        if self.shared.timeline.id() == 0 && self.shared.clock_requests.load(Ordering::Relaxed) == 0
+        {
             if self.started.elapsed() > CLOCK_GRACE {
                 return Err(CastError {
                     code: ErrorCode::NetworkUnreachable,
@@ -1012,7 +1166,9 @@ impl Drop for Mirroring {
 
 fn refused(status: u16) -> CastError {
     match status {
-        401 | 403 | 470 => CastError {
+        // A saved pairing is not enough: the password is asked at every session.
+        401 => password_required(),
+        403 | 470 => CastError {
             code: ErrorCode::PairingRequired,
             message: "La TV chiede l'abbinamento AirPlay: ripetilo con il codice mostrato sullo schermo.",
         },
@@ -1021,6 +1177,13 @@ fn refused(status: u16) -> CastError {
             message: "La TV sta già ricevendo da un altro dispositivo AirPlay.",
         },
         _ => rejected(),
+    }
+}
+
+fn declined() -> CastError {
+    CastError {
+        code: ErrorCode::ReceiverRejected,
+        message: "Il Mac non ha accettato: premi «Accetta» nella notifica AirPlay entro 15 secondi.",
     }
 }
 

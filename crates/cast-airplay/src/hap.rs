@@ -17,6 +17,8 @@ pub struct Credentials {
     seed: [u8; 32],
     pub(crate) receiver_id: Vec<u8>,
     receiver_key: Vec<u8>,
+    /// Paired as a sender of its screen (Apple TVs).
+    pub(crate) screen: bool,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -40,14 +42,15 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 impl Credentials {
-    /// Text form: four hex fields separated by `:`.
+    /// Text form: four hex fields separated by `:`, and `screen` for that kind of pairing.
     pub fn encode(&self) -> String {
         format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}:{}{}",
             hex(&self.id),
             hex(&self.seed),
             hex(&self.receiver_id),
-            hex(&self.receiver_key)
+            hex(&self.receiver_key),
+            if self.screen { ":screen" } else { "" }
         )
     }
 
@@ -57,6 +60,11 @@ impl Credentials {
         let seed: [u8; 32] = unhex(parts.next()?)?.try_into().ok()?;
         let receiver_id = unhex(parts.next()?)?;
         let receiver_key = unhex(parts.next()?)?;
+        let screen = match parts.next() {
+            None => false,
+            Some("screen") => true,
+            Some(_) => return None,
+        };
         if parts.next().is_some() || id.is_empty() || receiver_key.len() != 32 {
             return None;
         }
@@ -66,6 +74,7 @@ impl Credentials {
             seed,
             receiver_id,
             receiver_key,
+            screen,
         })
     }
 
@@ -103,16 +112,22 @@ pub(crate) fn verify_signature(public_key: &[u8], message: &[u8], signature: &[u
         .is_ok()
 }
 
+/// `{"com.apple.ScreenCapture": true}` in OPACK: a dictionary of one (0xE1), a text of 23 bytes
+/// (0x40 + 23), true (0x01).
+pub(crate) const SCREEN_PERMISSION: &[u8] = b"\xE1\x57com.apple.ScreenCapture\x01";
+
 /// Pair-setup after SRP (M4): the sender's long-term key, signed and encrypted (M5).
 pub(crate) struct Exchange {
     key: [u8; 32],
     session_key: Vec<u8>,
     id: Vec<u8>,
     seed: [u8; 32],
+    screen: bool,
 }
 
 impl Exchange {
-    pub fn new(session_key: &[u8], id: &str) -> Option<(Self, Vec<u8>)> {
+    /// `screen`: also ask for the permission to send a screen, as Apple TVs want.
+    pub fn new(session_key: &[u8], id: &str, screen: bool) -> Option<(Self, Vec<u8>)> {
         let key = derive(
             session_key,
             b"Pair-Setup-Encrypt-Salt",
@@ -129,11 +144,15 @@ impl Exchange {
         let public = pair.public_key().as_ref().to_vec();
         let id = id.as_bytes().to_vec();
         let signature = pair.sign(&[&device_x[..], &id, &public].concat());
-        let inner = tlv::encode(&[
-            (tlv::IDENTIFIER, &id),
+        let mut inner = vec![
+            (tlv::IDENTIFIER, &id[..]),
             (tlv::PUBLIC_KEY, &public),
             (tlv::SIGNATURE, signature.as_ref()),
-        ]);
+        ];
+        if screen {
+            inner.push((tlv::PERMISSIONS, SCREEN_PERMISSION));
+        }
+        let inner = tlv::encode(&inner);
         let sealed = seal(&key, b"PS-Msg05", &inner)?;
         let m5 = tlv::encode(&[(tlv::STATE, &[5]), (tlv::ENCRYPTED, &sealed)]);
         let exchange = Self {
@@ -141,6 +160,7 @@ impl Exchange {
             session_key: session_key.to_vec(),
             id,
             seed,
+            screen,
         };
         Some((exchange, m5))
     }
@@ -166,6 +186,7 @@ impl Exchange {
             seed: self.seed,
             receiver_id,
             receiver_key,
+            screen: self.screen,
         })
     }
 }
@@ -232,9 +253,16 @@ mod tests {
             seed: [7; 32],
             receiver_id: b"AA:BB:CC:DD:EE:FF".to_vec(),
             receiver_key: vec![9; 32],
+            screen: false,
         };
         let text = credentials.encode();
         assert_eq!(Credentials::decode(&text), Some(credentials));
+        let screen = Credentials {
+            screen: true,
+            ..Credentials::decode(&text).unwrap()
+        };
+        assert_eq!(Credentials::decode(&screen.encode()), Some(screen));
+        assert!(Credentials::decode(&format!("{text}:x")).is_none());
         assert!(Credentials::decode("abc").is_none());
         assert!(Credentials::decode("00:11:22").is_none());
         assert!(format!("{:?}", Credentials::decode(&text).unwrap()).contains(".."));

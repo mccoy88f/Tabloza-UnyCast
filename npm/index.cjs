@@ -134,11 +134,11 @@ function createStream({ segmentMs = 2000, window = 8 } = {}) {
 
 /** Show a live stream on the selected receiver. `replaceRunningApp` only after the user agreed. */
 async function mirror(endpoint, stream, {
-  replaceRunningApp = false, transport = 'auto', airplayCredentials, targetDelayMs,
+  replaceRunningApp = false, transport = 'auto', airplayCredentials, airplayPassword, targetDelayMs,
 } = {}) {
   if (targetDelayMs !== undefined) milliseconds(targetDelayMs, 2000, 'targetDelayMs');
   const session = await nativeCall(() => stream.native.mirror(
-    endpoint, Boolean(replaceRunningApp), String(transport), airplayCredentials, targetDelayMs,
+    endpoint, Boolean(replaceRunningApp), String(transport), airplayCredentials, targetDelayMs, airplayPassword,
   ));
   return wrapSession(session);
 }

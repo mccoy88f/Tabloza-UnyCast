@@ -11,7 +11,7 @@ A Rust library, with Node.js and Electron bindings, to **find receivers on the l
 | Discovery | ✅ mDNS, verified | ✅ SSDP | ✅ mDNS |
 | Receiver probe | ✅ | ✅ | ✅ |
 | Media from a URL | ✅ experimental (Default Media Receiver) | ✅ experimental, hardware not tested | ✅ experimental (`POST /play`) |
-| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | ⚠️ AirPlay 2 TVs without FairPlay (Samsung, LG, TCL…), with the code on screen: **tested on a Samsung TU7000**; pairing with a code tested on a simulated receiver only |
+| **Live, low latency** | ✅ **Cast Streaming**, ~0.5 s measured | — | ⚠️ AirPlay 2 TVs without FairPlay (Samsung, LG, TCL…), with the code on screen: **tested on a Samsung TU7000**; Macs, after accepting on screen: **tested on macOS 26**; pairing with a code tested on a simulated receiver only |
 | Live, HLS | ✅ ~5 s measured | to do | ✅ receivers that accept `/play` without pairing (~2 s measured) |
 
 Tested on a Sony BRAVIA KD‑65XE8596 (Android TV with Google Cast and an AirPlay server app). Details, measurements and fixes in [STATUS](docs/STATUS.md) (Italian); roadmap in [ROADMAP](docs/ROADMAP.md) and the [streaming plan](docs/piano-trasmissione.md).
@@ -23,11 +23,11 @@ host: capture → encode H.264 (Annex B, no B-frames) + AAC ADTS
         │ push_video / push_audio
         ▼
 Stream ─┬─ live HLS over HTTP (LAN only, random path) ─► Default Media Receiver, AirPlay receivers (/play)
-        ├─ AirPlay 2 screen mirroring (ChaCha20‑Poly1305) ─► TVs with AirPlay built in, no FairPlay
+        ├─ AirPlay 2 screen mirroring (ChaCha20‑Poly1305) ─► TVs with AirPlay built in and Macs, no FairPlay
         └─ Cast Streaming sessions (AES‑128‑CTR encrypted RTP) ─► built-in «Chrome Mirroring» receiver
 ```
 
-`mirror(endpoint, &stream)` picks the transport: on Google Cast it tries Cast Streaming and falls back to HLS if the receiver refuses; on AirPlay it hands the HLS playlist to the receiver, starting one segment behind the live edge. This covers AirPlay 1 receivers: older Apple TVs and receiver apps (for example on Android TV), also when they ask a PIN for mirroring only. AirPlay 2 receivers (`srcvers` 300 or more) get encrypted screen mirroring instead, H.264 and ALAC sound with a default delay of 250 ms, if they announce it without Apple FairPlay, as TVs from Samsung, LG or TCL do. They usually want the code shown on the TV once: `airplay_pair_start` ([notes](docs/airplay2-sessione.md)). Apple TVs and Macs require FairPlay and stay unsupported. Discovery marks receivers without video/HLS support as unsupported. The library announces itself to receivers as «Tabloza UnyCast» (`cast_core::SENDER_NAME`). One `Stream` can feed several receivers at once. Audio and video are encoded once: the Cast Streaming receiver accepts the same AAC ADTS frames used for HLS.
+`mirror(endpoint, &stream)` picks the transport: on Google Cast it tries Cast Streaming and falls back to HLS if the receiver refuses; on AirPlay it hands the HLS playlist to the receiver, starting one segment behind the live edge. This covers AirPlay 1 receivers: older Apple TVs and receiver apps (for example on Android TV), also when they ask a PIN for mirroring only. AirPlay 2 receivers (`srcvers` 300 or more) get encrypted screen mirroring instead, H.264 and ALAC sound with a default delay of 250 ms, if they announce it without Apple FairPlay, as TVs from Samsung, LG or TCL do, or if they are Macs: someone has 15 seconds to press Accept in the AirPlay notification. They usually want the code shown on the TV once: `airplay_pair_start` ([notes](docs/airplay2-sessione.md)). Recent Apple TVs announce the same features as Macs and get the same session, not tried on a real one yet. Discovery marks receivers without video/HLS support as unsupported. The library announces itself to receivers as «Tabloza UnyCast» (`cast_core::SENDER_NAME`). One `Stream` can feed several receivers at once. Audio and video are encoded once: the Cast Streaming receiver accepts the same AAC ADTS frames used for HLS.
 
 ## Try it
 
@@ -90,4 +90,8 @@ Google Cast, Chromecast and Android TV are trademarks of Google LLC. AirPlay and
 
 ## Licence
 
-[MIT](LICENSE) © 2026 Antonello Migliorelli. Dependencies keep their own licences (all permissive: MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense), listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
+© 2026 Antonello Migliorelli, [PolyForm Noncommercial 1.0.0](LICENSE): free to use, modify and share for noncommercial purposes, keeping the author's notice.
+
+**Commercial use needs permission**, granted case by case: ask by opening an [issue](https://github.com/mccoy88f/Tabloza-UnyCast/issues).
+
+Dependencies keep their own licences (MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense and, for Symphonia, MPL-2.0), listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).

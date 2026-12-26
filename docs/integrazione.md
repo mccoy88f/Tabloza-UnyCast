@@ -92,7 +92,7 @@ La discovery legge `features` dal record TXT e segna come non supportati i ricev
 
 ### TV con AirPlay 2 (Samsung, LG, TCL e altre)
 
-Le TV con AirPlay integrato non accettano il video da URL, ma quelle che annunciano la duplicazione dello schermo senza FairPlay di Apple la ricevono da `mirror`, con lo stesso `Stream`: la discovery indica `Mirror` da provare e `Media` non supportato. Apple TV e Mac richiedono FairPlay: non supportati.
+Le TV con AirPlay integrato non accettano il video da URL, ma quelle che annunciano la duplicazione dello schermo senza FairPlay di Apple la ricevono da `mirror`, con lo stesso `Stream`: la discovery indica `Mirror` da provare e `Media` non supportato. Funziona anche sui Mac, che annunciano FairPlay ma non lo pretendono: bisogna premere «Accetta» nella notifica AirPlay entro 15 secondi, altrimenti `mirror` restituisce `ReceiverRejected`. Le Apple TV recenti (4K) annunciano le stesse funzioni dei Mac e ricevono la stessa sessione, **mai provata su una vera**; quelle con AirPlay 1 ricevono il video da URL.
 
 **Stato: provato su una Samsung serie TU7000 (2020), che non chiedeva codici. L'abbinamento con codice è provato solo con il ricevitore simulato.**
 
@@ -113,6 +113,7 @@ fn show_on_tv(endpoint: &Endpoint, stream: &Stream, saved: String) -> Result<Ses
 ```
 
 - `PairingRequired`: mancano le credenziali o la TV non le riconosce più. Ripeti l'abbinamento. Sulle Samsung imposta «Richiedi codice» su «Solo la prima volta»: con «Ogni volta» la TV può rifiutare le credenziali salvate.
+- `PasswordRequired`: il ricevitore è protetto da una password scelta da chi lo gestisce (sui Mac «Richiedi password»). Chiedila all'utente e passala in `airplay_password` (`airplayPassword` in Node) **a ogni sessione**: l'abbinamento salvato non la sostituisce. Se è errata, `mirror` restituisce `ReceiverRejected`; se il ricevitore non la chiede più, viene ignorata. Su un Mac resta comunque da premere «Accetta».
 - Non serve `wait_ready`: la duplicazione non usa i segmenti HLS. All'avvio `take_keyframe_request()` diventa vero e l'host deve produrre un keyframe con SPS e PPS.
 - **Firewall**: la TV legge l'orologio del mittente via UDP. L'ingresso UDP deve essere consentito all'applicazione; la libreria prova prima le porte 7880–7889. Se entro 10 secondi la TV non ci riesce, `status` restituisce `NetworkUnreachable`.
 - `target_delay_ms` (da 50 a 2000, 250 predefinito) è il tempo fra cattura e riproduzione. Aumentalo se la TV perde immagini o audio.
@@ -125,7 +126,7 @@ fn show_on_tv(endpoint: &Endpoint, stream: &Stream, saved: String) -> Result<Ses
 |---|---|---|
 | Google Cast | mDNS IPv4 | Default Media Receiver, file multimediali HTTP(S). |
 | DLNA | SSDP IPv4 | MediaRenderer con AVTransport e descrittore HTTP su IPv4 locale. |
-| AirPlay | mDNS IPv4 | Video da URL e HLS live su ricevitori AirPlay 1; duplicazione dello schermo su TV AirPlay 2 senza FairPlay. |
+| AirPlay | mDNS IPv4 | Video da URL e HLS live su ricevitori AirPlay 1; duplicazione dello schermo su TV AirPlay 2 senza FairPlay e su Mac. |
 
 L'unione degli endpoint per IPv4 condiviso è un'euristica uno a uno valida nello snapshot. Gli endpoint con corrispondenze ambigue rimangono in voci distinte. Tratta gli ID come identificatori opachi e ricontrolla la presenza dell'endpoint prima di iniziare. Per ogni scansione, considera autorevoli le sparizioni solo per i protocolli che hanno risposto senza errori. Il monitor ripete scansioni periodiche. Gli aggiornamenti seguono la frequenza e la durata configurate.
 
@@ -142,7 +143,7 @@ cargo run --locked -p cast-cli -- stream 'ENDPOINT_ID' video.h264 audio.aac --du
 cargo run --locked -p cast-cli -- airplay pair 'ENDPOINT_ID' --json
 ```
 
-`airplay pair` chiede il codice mostrato sulla TV e stampa le credenziali; `stream` le legge dalla variabile d'ambiente `UNYCAST_AIRPLAY_CREDENTIALS`.
+`airplay pair` chiede il codice mostrato sulla TV e stampa le credenziali; `stream` le legge dalla variabile d'ambiente `UNYCAST_AIRPLAY_CREDENTIALS`. La password di un ricevitore protetto va in `UNYCAST_AIRPLAY_PASSWORD`.
 
 `stream` ripete in loop i file (o, con `--live FPS`, li legge mentre un encoder li scrive, ad esempio due named pipe di ffmpeg) e li trasmette; con `local` al posto dell'ID serve solo il flusso e ne stampa l'URL. File di prova:
 

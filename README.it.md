@@ -11,7 +11,7 @@ Libreria Rust, con binding per Node.js ed Electron, per **trovare i ricevitori s
 | Discovery | ✅ mDNS, verificata | ✅ SSDP | ✅ mDNS |
 | Sonda del ricevitore | ✅ | ✅ | ✅ |
 | Media da URL | ✅ sperimentale (Default Media Receiver) | ✅ sperimentale, hardware da provare | ✅ sperimentale (`POST /play`) |
-| **Dal vivo, bassa latenza** | ✅ **Cast Streaming**, ~0,5 s misurati | — | ⚠️ TV AirPlay 2 senza FairPlay (Samsung, LG, TCL…), con il codice sullo schermo: **provata su Samsung TU7000**; abbinamento con codice provato solo sul ricevitore simulato |
+| **Dal vivo, bassa latenza** | ✅ **Cast Streaming**, ~0,5 s misurati | — | ⚠️ TV AirPlay 2 senza FairPlay (Samsung, LG, TCL…), con il codice sullo schermo: **provata su Samsung TU7000**; Mac, dopo «Accetta» sullo schermo: **provata su macOS 26**; abbinamento con codice provato solo sul ricevitore simulato |
 | Dal vivo, HLS | ✅ ~5 s misurati | da fare | ✅ ricevitori che accettano `/play` senza abbinamento (~2 s misurati) |
 
 Prove su Sony BRAVIA KD‑65XE8596 (Android TV con Google Cast e un'app server AirPlay). Dettagli, misure e correzioni in [STATUS](docs/STATUS.md); roadmap in [ROADMAP](docs/ROADMAP.md) e [piano di trasmissione](docs/piano-trasmissione.md).
@@ -23,11 +23,11 @@ host: cattura → codifica H.264 (Annex B, senza B-frame) + AAC ADTS
         │ push_video / push_audio
         ▼
 Stream ─┬─ HLS live su HTTP (solo LAN, percorso casuale) ─► Default Media Receiver, ricevitori AirPlay (/play)
-        ├─ duplicazione AirPlay 2 (ChaCha20‑Poly1305) ─► TV con AirPlay integrato, senza FairPlay
+        ├─ duplicazione AirPlay 2 (ChaCha20‑Poly1305) ─► TV con AirPlay integrato e Mac, senza FairPlay
         └─ sessioni Cast Streaming (RTP cifrato AES‑128‑CTR) ─► ricevitore «Chrome Mirroring» integrato
 ```
 
-`mirror(endpoint, &stream)` sceglie da solo: su Google Cast prova Cast Streaming e, se il ricevitore lo rifiuta, ripiega su HLS; su AirPlay passa al ricevitore la playlist HLS, con partenza un segmento dietro la diretta. Questo vale per i ricevitori AirPlay 1: Apple TV meno recenti e app ricevitore (per esempio su Android TV), anche quando chiedono un PIN solo per la duplicazione dello schermo. I ricevitori AirPlay 2 (`srcvers` 300 o più) ricevono invece la duplicazione cifrata dello schermo, H.264 e audio ALAC con 250 ms di ritardo predefinito, se la annunciano senza FairPlay di Apple, come fanno le TV Samsung, LG o TCL. Di solito chiedono una volta il codice mostrato sulla TV: `airplay_pair_start` ([note](docs/airplay2-sessione.md)). Apple TV e Mac richiedono FairPlay e restano non supportati. La discovery segna come non supportati i ricevitori senza video/HLS. La libreria si presenta ai ricevitori come «Tabloza UnyCast» (`cast_core::SENDER_NAME`). Lo stesso `Stream` può alimentare più ricevitori insieme. Audio e video si codificano una volta sola: il ricevitore Cast Streaming accetta l'AAC ADTS usato anche dall'HLS.
+`mirror(endpoint, &stream)` sceglie da solo: su Google Cast prova Cast Streaming e, se il ricevitore lo rifiuta, ripiega su HLS; su AirPlay passa al ricevitore la playlist HLS, con partenza un segmento dietro la diretta. Questo vale per i ricevitori AirPlay 1: Apple TV meno recenti e app ricevitore (per esempio su Android TV), anche quando chiedono un PIN solo per la duplicazione dello schermo. I ricevitori AirPlay 2 (`srcvers` 300 o più) ricevono invece la duplicazione cifrata dello schermo, H.264 e audio ALAC con 250 ms di ritardo predefinito, se la annunciano senza FairPlay di Apple, come fanno le TV Samsung, LG o TCL, oppure se sono Mac: lì bisogna premere «Accetta» nella notifica AirPlay entro 15 secondi. Di solito chiedono una volta il codice mostrato sulla TV: `airplay_pair_start` ([note](docs/airplay2-sessione.md)). Le Apple TV recenti annunciano le stesse funzioni dei Mac e ricevono la stessa sessione, non ancora provata su una vera. La discovery segna come non supportati i ricevitori senza video/HLS. La libreria si presenta ai ricevitori come «Tabloza UnyCast» (`cast_core::SENDER_NAME`). Lo stesso `Stream` può alimentare più ricevitori insieme. Audio e video si codificano una volta sola: il ricevitore Cast Streaming accetta l'AAC ADTS usato anche dall'HLS.
 
 ## Provare
 
@@ -90,4 +90,8 @@ Google Cast, Chromecast e Android TV sono marchi di Google LLC. AirPlay e Apple 
 
 ## Licenza
 
-[MIT](LICENSE) © 2026 Antonello Migliorelli. Le dipendenze mantengono le proprie licenze (tutte permissive: MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense), elencate in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
+© 2026 Antonello Migliorelli, [PolyForm Noncommercial 1.0.0](LICENSE): uso, modifica e condivisione liberi per scopi non commerciali, conservando l'indicazione dell'autore.
+
+**L'uso commerciale richiede un permesso**, concesso caso per caso: si chiede aprendo una [issue](https://github.com/mccoy88f/Tabloza-UnyCast/issues).
+
+Le dipendenze mantengono le proprie licenze (MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense e, per Symphonia, MPL-2.0), elencate in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).

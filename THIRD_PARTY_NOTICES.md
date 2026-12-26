@@ -18,11 +18,11 @@ Il provider Cast Streaming usa [aes](https://github.com/RustCrypto/block-ciphers
 
 Il protocollo Cast Streaming (OFFER/ANSWER, intestazione RTP Cast, cifratura dei frame, feedback RTCP) è stato implementato prendendo come riferimento il comportamento della libreria [Open Screen](https://chromium.googlesource.com/openscreen/) di Chromium (BSD-3-Clause). Nessun file di Open Screen è incluso nel repository.
 
-Fra le dipendenze transitive (`cargo metadata`) compaiono anche licenze diverse da MIT/Apache-2.0 che vanno riportate nella distribuzione dei binari: Unicode-3.0 (componenti ICU usati da `url`), BSD-3-Clause (`subtle`), ISC (`rustls-webpki`, `untrusted`, `libloading`), MIT OR BSD-3-Clause (`if-addrs`), Zlib OR Apache-2.0 OR MIT (`dispatch2`) e Unlicense OR MIT (`memchr`). Sono tutte licenze permissive, compatibili con la licenza MIT del progetto.
+Fra le dipendenze transitive (`cargo metadata`) compaiono anche licenze diverse da MIT/Apache-2.0 che vanno riportate nella distribuzione dei binari: Unicode-3.0 (componenti ICU usati da `url`), BSD-3-Clause (`subtle`), ISC (`rustls-webpki`, `untrusted`, `libloading`), MIT OR BSD-3-Clause (`if-addrs`), Zlib OR Apache-2.0 OR MIT (`dispatch2`) e Unlicense OR MIT (`memchr`). Sono tutte licenze permissive, compatibili con la licenza del progetto.
 
 Il provider AirPlay (`cast-airplay`) segue l'API HTTP pubblica di AirPlay per i video da URL. Per la duplicazione usa `ring`, [socket2](https://github.com/rust-lang/socket2) (MIT OR Apache-2.0) e [Symphonia](https://github.com/pdeljanov/Symphonia) (`symphonia-core`, `symphonia-common`, `symphonia-codec-aac`; nei test anche `symphonia-codec-alac`) per decodificare l'AAC. **Symphonia ha licenza MPL-2.0**: è usata senza modifiche; chi distribuisce i binari deve indicare dove trovarne i sorgenti e conservarne la licenza.
 
-La duplicazione AirPlay 2 (`crates/cast-airplay/src/mirror/`) è scritta in Rust seguendo il protocollo implementato da [MirrorBridge](https://github.com/draczer01/mirrorbridge/tree/f8739b70c0f823b555774726d6d0eea1c382cfb5) (licenza MIT, esclusa la cartella `fairplay/`, LGPL, che non è stata usata):
+La duplicazione AirPlay 2 (`crates/cast-airplay/src/mirror/`) è scritta in Rust seguendo il protocollo implementato da [MirrorBridge](https://github.com/draczer01/mirrorbridge/tree/f8739b70c0f823b555774726d6d0eea1c382cfb5) (licenza MIT, esclusa la cartella `fairplay/`, LGPL, che non è stata usata). L'abbinamento e l'orologio per le Apple TV seguono il comportamento di [doubletake](https://github.com/omarroth/doubletake) (LGPL-3.0), riscritto senza copiarne il codice. Licenza di MirrorBridge:
 
 ```text
 MIT License

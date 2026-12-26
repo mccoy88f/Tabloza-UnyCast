@@ -226,6 +226,7 @@ impl NodeStream {
         transport: String,
         airplay_credentials: Option<String>,
         target_delay_ms: Option<u32>,
+        airplay_password: Option<String>,
     ) -> Result<NodeSession> {
         let transport = match transport.as_str() {
             "auto" => unycast::Transport::Auto,
@@ -245,6 +246,7 @@ impl NodeStream {
                 replace_running_app,
                 transport,
                 airplay_credentials,
+                airplay_password,
                 target_delay_ms,
             };
             let session = unycast::mirror_with(&endpoint, &stream, options).map_err(cast_error)?;

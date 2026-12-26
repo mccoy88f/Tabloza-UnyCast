@@ -92,6 +92,9 @@ pub struct CastOptions {
     pub transport: Transport,
     /// Saved AirPlay pairing (`airplay_pair_finish`) for receivers that require a PIN.
     pub airplay_credentials: Option<String>,
+    /// Password of an AirPlay 2 receiver protected by one (`PasswordRequired`), for `mirror`.
+    /// It is needed at every session; ignored if the receiver asks for none.
+    pub airplay_password: Option<String>,
     /// AirPlay 2 screen mirroring: time between capture and playback, 250 ms by default. Raise
     /// it when the TV drops pictures or sound.
     pub target_delay_ms: Option<u32>,
@@ -325,9 +328,17 @@ fn mirror_airplay(
     stream: &Stream,
     options: &CastOptions,
 ) -> Result<Session, CastError> {
+    let credentials = airplay_credentials(options)?;
+    let access = cast_airplay::mirror::Access {
+        credentials: credentials.as_ref(),
+        password: options
+            .airplay_password
+            .as_deref()
+            .filter(|p| !p.is_empty()),
+    };
     let mirroring = Arc::new(cast_airplay::mirror::start(
         address,
-        airplay_credentials(options)?.as_ref(),
+        access,
         options
             .target_delay_ms
             .map(|ms| Duration::from_millis(ms.into())),

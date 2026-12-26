@@ -76,6 +76,9 @@ pub enum ErrorCode {
     /// The receiver wants a one-time PIN pairing (AirPlay): run the pairing, then retry with
     /// the saved credentials.
     PairingRequired,
+    /// The receiver is protected by a password chosen by its owner (AirPlay): ask for it and
+    /// pass it at every session.
+    PasswordRequired,
     Internal,
 }
 

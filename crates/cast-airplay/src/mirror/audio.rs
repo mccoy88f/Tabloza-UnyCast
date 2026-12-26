@@ -208,8 +208,35 @@ struct Line {
 /// What `Sound` wants sent: packets to the data port, syncs to the control port.
 #[derive(Default)]
 pub(crate) struct Outgoing {
-    pub sync: Option<[u8; 20]>,
+    pub sync: Option<Sync>,
     pub packets: Vec<Vec<u8>>,
+}
+
+/// When a sample is heard: `heard` at `time` of the session clock, while `sent` is on its way.
+pub(crate) struct Sync {
+    first: bool,
+    heard: u32,
+    sent: u32,
+    time: u64,
+}
+
+impl Sync {
+    pub fn packet(&self, timeline: &clock::Timeline) -> Vec<u8> {
+        let on_receiver_clock = timeline.id() != 0;
+        let mut out = vec![if self.first { 0x90 } else { 0x80 }];
+        out.extend_from_slice(&[if on_receiver_clock { 0xD7 } else { 0xD4 }, 0, 4]);
+        out.extend_from_slice(&self.heard.to_be_bytes());
+        if on_receiver_clock {
+            // Nanoseconds of the receiver's clock and its name.
+            out.extend_from_slice(&timeline.at(self.time).to_be_bytes());
+            out.extend_from_slice(&self.heard.to_be_bytes());
+            out.extend_from_slice(&timeline.id().to_be_bytes());
+        } else {
+            out.extend_from_slice(&clock::ntp(self.time).to_be_bytes());
+            out.extend_from_slice(&self.sent.to_be_bytes());
+        }
+        out
+    }
 }
 
 pub(crate) struct Sound {
@@ -342,16 +369,14 @@ impl Sound {
     }
 
     /// Sample `rtp` is captured at its place on the line and heard `gap` samples later.
-    fn sync(&self, rtp: u64) -> Option<[u8; 20]> {
+    fn sync(&self, rtp: u64) -> Option<Sync> {
         let time = self.line.as_ref()?.start + samples_to_ns(rtp);
-        let mut out = [0u8; 20];
-        out[0] = if self.restarted { 0x90 } else { 0x80 };
-        out[1] = 0xD4;
-        out[3] = 0x04;
-        out[4..8].copy_from_slice(&(rtp as u32).wrapping_sub(self.gap).to_be_bytes());
-        out[8..16].copy_from_slice(&clock::ntp(u64::try_from(time).ok()?).to_be_bytes());
-        out[16..20].copy_from_slice(&(rtp as u32).to_be_bytes());
-        Some(out)
+        Some(Sync {
+            first: self.restarted,
+            heard: (rtp as u32).wrapping_sub(self.gap),
+            sent: rtp as u32,
+            time: u64::try_from(time).ok()?,
+        })
     }
 
     fn packet(&mut self, samples: &[Sample]) -> Option<Vec<u8>> {
@@ -531,6 +556,17 @@ pub(crate) mod tests {
         sound.place(&vec![[0.25; 2]; 3 * SAMPLES + TAPS], 7 * SECOND);
         let out = sound.packets();
         let sync = out.sync.unwrap();
+        let timeline = clock::Timeline::default();
+        timeline.want(true);
+        timeline.follow(0x0102);
+        timeline.read(9_000, 7 * SECOND as u64);
+        let apple = sync.packet(&timeline);
+        assert_eq!(apple[..4], [0x90, 0xD7, 0, 4]);
+        assert_eq!(apple[8..16], (9 * SECOND as u64).to_be_bytes());
+        assert_eq!(apple[4..8], apple[16..20]);
+        assert_eq!(apple[20..], [0, 0, 0, 0, 0, 0, 1, 2]);
+        let sync = sync.packet(&clock::Timeline::default());
+        assert_eq!(sync.len(), 20);
         assert_eq!(sync[..4], [0x90, 0xD4, 0, 4]);
         assert_eq!(sync[4..8], 0u32.wrapping_sub(11_025).to_be_bytes());
         assert_eq!(sync[8..16], clock::ntp(7 * SECOND as u64).to_be_bytes());

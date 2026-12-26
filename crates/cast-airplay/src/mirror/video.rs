@@ -273,9 +273,11 @@ impl Sealer {
         })
     }
 
-    pub fn packet(&mut self, picture: &Picture, time: u64) -> Option<Vec<u8>> {
+    /// `timeline`: name of the clock `time` is on, 0 for the session clock.
+    pub fn packet(&mut self, picture: &Picture, time: u64, timeline: u64) -> Option<Vec<u8>> {
         let mut head = header(FRAME, picture.payload.len() + TAG, time);
         head[5] = if picture.keyframe { 0x10 } else { 0 };
+        head[40..48].copy_from_slice(&timeline.to_le_bytes());
         let mut out = Vec::with_capacity(HEADER + picture.payload.len() + TAG);
         out.extend_from_slice(&head);
         out.extend_from_slice(&picture.payload);

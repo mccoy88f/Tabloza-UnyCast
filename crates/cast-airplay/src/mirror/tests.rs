@@ -12,6 +12,13 @@ use std::sync::mpsc;
 const TV_ID: &[u8] = b"AA:BB:CC:DD:EE:FF";
 /// Bits announced by a Samsung TV: screen mirroring, no FairPlay, no video from a URL.
 const SAMSUNG: &str = "0x7F8AD0,0x38BCF46";
+/// Bits announced by a Mac with macOS 26: screen mirroring and FairPlay.
+const MAC: &str = "0x4A7FCFD5,0x38174FDE";
+/// Bits announced by an Apple TV 4K.
+const APPLE_TV: &str = "0x4A7FDFD5,0x3C177FDE";
+/// Name of the simulated Apple TV's clock and what it says, in milliseconds.
+const CLOCK_ID: u64 = 0x50ED_3C41_BE53_0008;
+const CLOCK_MS: u64 = 5_000_000;
 const TONE: &[u8] = include_bytes!("../../tests/fixtures/tone-1khz-48k.aac");
 
 #[derive(Clone, Copy, Default)]
@@ -21,8 +28,27 @@ struct Behaviour {
     /// Never ask for the time.
     silent_clock: bool,
     fairplay: bool,
+    /// Announce FairPlay as a Mac does.
+    mac: bool,
+    apple_tv: Option<AppleTv>,
+    /// Refuse the session (400), as a Mac whose user declines.
+    declined: bool,
+    /// Protected by this password.
+    password: Option<&'static str>,
     /// Close the video connection after the first picture.
     hang_up: bool,
+}
+
+/// How a simulated Apple TV names its clock and pairs.
+#[derive(Clone, Copy, PartialEq)]
+enum AppleTv {
+    /// In the answer to SETUP.
+    ClockAtOnce,
+    /// In an event soon after.
+    ClockLater,
+    NoClock,
+    /// Knows only the pairing of TVs.
+    OldPairing,
 }
 
 #[derive(Debug)]
@@ -31,6 +57,8 @@ enum Seen {
     Setup(Value),
     /// Type, time, keyframe and content of a video packet.
     Video(u8, u64, bool, Vec<u8>),
+    /// Clock named by a picture.
+    Timeline(u64),
     Sync(Vec<u8>),
     /// Packet as received and its samples.
     Sound(Vec<u8>, Vec<[i16; 2]>),
@@ -54,6 +82,7 @@ impl Tv {
         let (tx, seen) = mpsc::channel();
         thread::spawn(move || {
             let mut controller = None;
+            let locked = Arc::new(AtomicBool::new(false));
             for socket in listener.incoming().flatten() {
                 let mut tv = Receiver {
                     socket,
@@ -61,6 +90,8 @@ impl Tv {
                     inbox: Vec::new(),
                     secret: Vec::new(),
                     behaviour,
+                    locked: locked.clone(),
+                    password_proved: false,
                     tx: tx.clone(),
                 };
                 if tv.serve(&mut controller).is_none() {
@@ -94,6 +125,9 @@ struct Receiver {
     inbox: Vec<u8>,
     secret: Vec<u8>,
     behaviour: Behaviour,
+    /// A wrong password makes the receiver refuse the next attempt.
+    locked: Arc<AtomicBool>,
+    password_proved: bool,
     tx: mpsc::Sender<Seen>,
 }
 
@@ -125,7 +159,9 @@ impl Receiver {
 
     fn reply(&mut self, status: u16, body: &[u8]) -> Option<()> {
         let mut out = format!(
-            "RTSP/1.0 {status} X\r\nContent-Length: {}\r\n\r\n",
+            "RTSP/1.0 {status} X\r\nX-Apple-RequestReceivedTimestamp: {}\r\n\
+             X-Apple-ProcessingTime: 5\r\nContent-Length: {}\r\n\r\n",
+            CLOCK_MS - 5,
             body.len()
         )
         .into_bytes();
@@ -143,21 +179,54 @@ impl Receiver {
             let _ = self.tx.send(Seen::Request(request.head.clone()));
             let path = request.line.split(' ').nth(1)?;
             match (request.line.split(' ').next()?, path) {
+                (_, "/pair-pin-start")
+                    if self.behaviour.apple_tv == Some(AppleTv::OldPairing)
+                        && request.head.contains("X-Apple-HKP: 5") =>
+                {
+                    self.reply(400, &[])?
+                }
                 (_, "/pair-pin-start") => self.reply(200, &[])?,
                 (_, "/pair-setup") => self.pair_setup(&request, controller)?,
                 (_, "/pair-verify") => self.pair_verify(&request, controller)?,
                 ("GET", "/info") => {
-                    let features = if self.behaviour.fairplay {
+                    let features = if self.behaviour.apple_tv.is_some() {
+                        APPLE_TV
+                    } else if self.behaviour.mac {
+                        MAC
+                    } else if self.behaviour.fairplay {
                         "0x5A7FFFF7,0x1E"
                     } else {
                         SAMSUNG
                     };
                     let body = bplist::dictionary([
                         ("features", features.into()),
+                        (
+                            "statusFlags",
+                            Value::Int(if self.behaviour.password.is_some() {
+                                0x284
+                            } else {
+                                0x4
+                            }),
+                        ),
+                        (
+                            "model",
+                            if self.behaviour.apple_tv.is_some() {
+                                "AppleTV14,1"
+                            } else if self.behaviour.mac {
+                                "MacBookAir10,1"
+                            } else {
+                                "AppleTV3,2"
+                            }
+                            .into(),
+                        ),
                         ("sourceVersion", "377.30.02".into()),
                     ]);
                     self.reply(200, &body)?;
                 }
+                ("SETUP", _) if self.behaviour.password.is_some() && !self.password_proved => {
+                    self.reply(401, &[])?
+                }
+                ("SETUP", _) if self.behaviour.declined => self.reply(400, &[])?,
                 ("SETUP", _) => self.setup(&request, &mut ports)?,
                 _ => self.reply(200, &[])?,
             }
@@ -166,7 +235,15 @@ impl Receiver {
 
     fn pair_setup(&mut self, request: &Request, controller: &mut Option<Vec<u8>>) -> Option<()> {
         let salt = [9u8; 16];
-        let with_code = request.head.contains("X-Apple-HKP: 3");
+        let screen = self.wants_screen_pairing();
+        let with_code = request.head.contains(if screen {
+            "X-Apple-HKP: 5"
+        } else {
+            "X-Apple-HKP: 3"
+        });
+        if let (false, Some(password)) = (with_code, self.behaviour.password) {
+            return self.transient(password.as_bytes(), &salt);
+        }
         if !with_code {
             // This TV always wants a code.
             return self.reply(200, &tlv::encode(&[(tlv::STATE, &[2]), (tlv::ERROR, &[2])]));
@@ -197,6 +274,15 @@ impl Receiver {
         let inner = hap::open(&seal_key, b"PS-Msg05", &tlv::get(&m5, tlv::ENCRYPTED)?)?;
         let id = tlv::get(&inner, tlv::IDENTIFIER)?;
         let public = tlv::get(&inner, tlv::PUBLIC_KEY)?;
+        let permission = tlv::get(&inner, tlv::PERMISSIONS);
+        assert_eq!(
+            permission.as_deref(),
+            screen.then_some(hap::SCREEN_PERMISSION)
+        );
+        if screen {
+            let id = String::from_utf8(id.clone()).ok()?;
+            assert!(request.head.contains(&format!("X-Apple-Client-ID: {id}")));
+        }
         let x = derive(
             &key,
             b"Pair-Setup-Controller-Sign-Salt",
@@ -229,8 +315,54 @@ impl Receiver {
         )
     }
 
+    fn wants_screen_pairing(&self) -> bool {
+        self.behaviour
+            .apple_tv
+            .is_some_and(|tv| tv != AppleTv::OldPairing)
+    }
+
+    fn transient(&mut self, password: &[u8], salt: &[u8]) -> Option<()> {
+        if self.locked.swap(false, Ordering::SeqCst) {
+            let wait = [
+                (tlv::ERROR, &[tlv::BACKOFF][..]),
+                (tlv::RETRY_DELAY, &[1]),
+                (tlv::STATE, &[2]),
+            ];
+            return self.reply(200, &tlv::encode(&wait));
+        }
+        let (public, _) = srp_server(salt, password, &[1; 384]);
+        self.reply(
+            200,
+            &tlv::encode(&[
+                (tlv::STATE, &[2]),
+                (tlv::SALT, salt),
+                (tlv::PUBLIC_KEY, &public),
+            ]),
+        )?;
+        let m3 = self.read()?.body;
+        let client = tlv::get(&m3, tlv::PUBLIC_KEY)?;
+        let proof = tlv::get(&m3, tlv::PROOF)?;
+        let (_, key) = srp_server(salt, password, &client);
+        if proof != client_proof(salt, &client, &public, &key) {
+            self.locked.store(true, Ordering::SeqCst);
+            return self.reply(200, &tlv::encode(&[(tlv::STATE, &[4]), (tlv::ERROR, &[2])]));
+        }
+        let answer = server_proof(&client, &proof, &key);
+        self.reply(
+            200,
+            &tlv::encode(&[(tlv::STATE, &[4]), (tlv::PROOF, &answer)]),
+        )?;
+        self.secure = Some(Secure::new(&key)?.reversed());
+        self.secret = key;
+        self.password_proved = true;
+        Some(())
+    }
+
     fn pair_verify(&mut self, request: &Request, controller: &mut Option<Vec<u8>>) -> Option<()> {
         let theirs = tlv::get(&request.body, tlv::PUBLIC_KEY)?;
+        let screen = self.wants_screen_pairing();
+        assert_eq!(request.head.contains("X-Apple-HKP: 5"), screen);
+        assert_eq!(request.head.contains("X-Apple-PD: 1"), screen);
         let secret = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()).ok()?;
         let public = secret.compute_public_key().ok()?.as_ref().to_vec();
         let shared = agree_ephemeral(secret, &UnparsedPublicKey::new(&X25519, &theirs), |s| {
@@ -285,12 +417,30 @@ impl Receiver {
         }
         let mut answer = Vec::new();
         if let Some(port) = body.get("timingPort").and_then(Value::int) {
-            answer.push(("eventPort".to_owned(), Value::Int(self.events()?.into())));
+            answer.push((
+                "eventPort".to_owned(),
+                Value::Int(self.events(false)?.into()),
+            ));
             if !self.behaviour.silent_clock {
                 let clock = UdpSocket::bind("127.0.0.1:0").ok()?;
                 let own = clock.local_addr().ok()?.port();
                 answer.push(("timingPort".to_owned(), Value::Int(own.into())));
                 self.ask_time(clock, port as u16);
+            }
+        }
+        if body.get("timingPeerInfo").is_some() {
+            let tv = self.behaviour.apple_tv;
+            let later = tv == Some(AppleTv::ClockLater);
+            answer.push((
+                "eventPort".to_owned(),
+                Value::Int(self.events(later)?.into()),
+            ));
+            if tv != Some(AppleTv::NoClock) {
+                let id = if later { 0 } else { CLOCK_ID };
+                answer.push((
+                    "timingPeerInfo".to_owned(),
+                    dict([("ClockID", Value::Int(id))]),
+                ));
             }
         }
         let mut accepted = Vec::new();
@@ -335,14 +485,27 @@ impl Receiver {
     }
 
     /// Sends one request on the event channel and reports the answer.
-    fn events(&self) -> Option<u16> {
+    fn events(&self, names_clock: bool) -> Option<u16> {
         let listener = TcpListener::bind("127.0.0.1:0").ok()?;
         let port = listener.local_addr().ok()?.port();
         let (tx, mut channel) = (self.tx.clone(), Secure::events(&self.secret)?.reversed());
         thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let request = b"POST /command RTSP/1.0\r\nCSeq: 31\r\nContent-Length: 3\r\n\r\nabc";
-            socket.write_all(&channel.seal(request)).unwrap();
+            let body = if names_clock {
+                bplist::dictionary([
+                    ("type", "updateTimingPeerInfo".into()),
+                    ("timingPeerInfo", dict([("ClockID", Value::Int(CLOCK_ID))])),
+                ])
+            } else {
+                b"abc".to_vec()
+            };
+            let mut request = format!(
+                "POST /command RTSP/1.0\r\nCSeq: 31\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            request.extend_from_slice(&body);
+            socket.write_all(&channel.seal(&request)).unwrap();
             let mut chunk = [0u8; 1024];
             let read = socket.read(&mut chunk).unwrap();
             let answer = channel.open(&chunk[..read]).unwrap();
@@ -376,6 +539,8 @@ impl Receiver {
                         .expect("picture sealed with another key")
                         .to_vec();
                     frames += 1;
+                    let timeline = u64::from_le_bytes(head[40..48].try_into().unwrap());
+                    let _ = tx.send(Seen::Timeline(timeline));
                 }
                 let time = u64::from_le_bytes(head[8..16].try_into().unwrap());
                 let _ = tx.send(Seen::Video(head[4], time, head[5] == 0x10, body));
@@ -613,13 +778,177 @@ fn says_when_the_tv_cannot_read_the_clock() {
 }
 
 #[test]
-fn leaves_fairplay_receivers_alone() {
+fn leaves_older_fairplay_receivers_alone() {
     let tv = Tv::start(Behaviour {
         fairplay: true,
         ..Default::default()
     });
     let error = start(tv.address, Some(&tv.pair()), None).err().unwrap();
     assert_eq!(error.code, ErrorCode::UnsupportedMode);
+}
+
+#[test]
+fn mirrors_to_a_mac_that_announces_fairplay() {
+    let tv = Tv::start(Behaviour {
+        mac: true,
+        ..Default::default()
+    });
+    let mirroring = start(tv.address, Some(&tv.pair()), None).unwrap();
+    assert_eq!(mirroring.status().unwrap(), PlaybackState::Loading);
+    let session = tv.wait(|seen| match seen {
+        Seen::Setup(body) => Some(body),
+        _ => None,
+    });
+    assert_eq!(session.get("timingProtocol").unwrap().text(), Some("NTP"));
+}
+
+#[test]
+fn asks_a_mac_only_once_when_declined() {
+    let tv = Tv::start(Behaviour {
+        mac: true,
+        declined: true,
+        ..Default::default()
+    });
+    let error = start(tv.address, Some(&tv.pair()), None).err().unwrap();
+    assert_eq!(error.code, ErrorCode::ReceiverRejected);
+    let setups = tv
+        .seen
+        .try_iter()
+        .filter(|seen| matches!(seen, Seen::Request(head) if head.starts_with("SETUP")))
+        .count();
+    assert_eq!(setups, 1);
+}
+
+fn apple_tv(kind: AppleTv) -> Tv {
+    Tv::start(Behaviour {
+        apple_tv: Some(kind),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn dates_pictures_and_sound_on_an_apple_tvs_clock() {
+    for kind in [AppleTv::ClockAtOnce, AppleTv::ClockLater] {
+        let tv = apple_tv(kind);
+        let mirroring = start(tv.address, Some(&tv.pair()), None).unwrap();
+        let session = tv.wait(|seen| match seen {
+            Seen::Setup(body) => Some(body),
+            _ => None,
+        });
+        assert_eq!(session.get("timingProtocol").unwrap().text(), Some("PTP"));
+        assert!(session.get("timingPort").is_none());
+        // Sound follows the first picture sent. Nobody asks for our time, and that is no error.
+        mirroring.send_video(&keyframe(), 7_000_000);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mirroring.status().unwrap() != PlaybackState::Playing {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        for (n, frame) in adts(TONE).into_iter().take(8).enumerate() {
+            mirroring.send_audio(frame, 7_000_000 + n as u64 * 21_333);
+        }
+        let (mut timeline, mut due, mut sync) = (None, None, None);
+        tv.wait(|seen| {
+            match seen {
+                Seen::Timeline(id) => timeline = Some(id),
+                Seen::Video(video::FRAME, time, ..) => due = Some(time >> 32),
+                Seen::Sync(packet) => sync = Some(packet),
+                _ => {}
+            }
+            (due.is_some() && sync.is_some()).then_some(())
+        });
+        assert_eq!(timeline, Some(CLOCK_ID));
+        // The simulated clock stands still: the first answer dates it best.
+        let expected = CLOCK_MS / 1000;
+        assert!((expected..expected + 10).contains(&due.unwrap()));
+        let sync = sync.unwrap();
+        assert_eq!((sync.len(), sync[1]), (28, 0xD7));
+        assert_eq!(sync[20..], CLOCK_ID.to_be_bytes());
+    }
+}
+
+#[test]
+fn lends_its_clock_to_an_apple_tv_that_names_none() {
+    let tv = apple_tv(AppleTv::NoClock);
+    let mirroring = start(tv.address, Some(&tv.pair()), None).unwrap();
+    let mut protocols = Vec::new();
+    tv.wait(|seen| {
+        if let Seen::Setup(body) = &seen
+            && let Some(protocol) = body.get("timingProtocol").and_then(Value::text)
+        {
+            protocols.push(protocol.to_owned());
+        }
+        matches!(seen, Seen::Clock(_)).then_some(())
+    });
+    assert_eq!(protocols[..2], ["PTP", "NTP"]);
+    mirroring.send_video(&keyframe(), 7_000_000);
+    let timeline = tv.wait(|seen| match seen {
+        Seen::Timeline(id) => Some(id),
+        _ => None,
+    });
+    assert_eq!(timeline, 0);
+}
+
+#[test]
+fn pairs_with_an_apple_tv_as_a_sender_of_its_screen() {
+    let text = apple_tv(AppleTv::ClockAtOnce).pair().encode();
+    assert!(text.ends_with(":screen"));
+    let tv = apple_tv(AppleTv::OldPairing);
+    let credentials = tv.pair();
+    assert!(!credentials.encode().ends_with(":screen"));
+    start(tv.address, Some(&credentials), None).unwrap();
+}
+
+fn with_password(password: &str) -> Access<'_> {
+    Access {
+        password: Some(password),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn enters_with_the_password_right_after_a_wrong_one() {
+    let tv = Tv::start(Behaviour {
+        mac: true,
+        password: Some("caffè #1, lunga più di 16"),
+        ..Default::default()
+    });
+    let error = start(tv.address, None, None).err().unwrap();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+    let error = start(tv.address, with_password("segreta"), None)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::ReceiverRejected);
+    let access = with_password("caffè #1, lunga più di 16");
+    let mirroring = start(tv.address, access, None).unwrap();
+    assert!(mirroring.has_sound());
+}
+
+#[test]
+fn a_saved_pairing_does_not_replace_the_password() {
+    let tv = Tv::start(Behaviour {
+        password: Some("segreta"),
+        ..Default::default()
+    });
+    let credentials = tv.pair();
+    let error = start(tv.address, Some(&credentials), None).err().unwrap();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+    let access = Access {
+        credentials: Some(&credentials),
+        password: Some("segreta"),
+    };
+    assert!(start(tv.address, access, None).is_ok());
+}
+
+#[test]
+fn ignores_a_password_the_receiver_no_longer_wants() {
+    let tv = Tv::start(Behaviour::default());
+    let credentials = tv.pair();
+    let access = Access {
+        credentials: Some(&credentials),
+        password: Some("segreta"),
+    };
+    assert!(start(tv.address, access, None).is_ok());
 }
 
 #[test]
@@ -651,11 +980,13 @@ fn reads_feature_bits() {
     let samsung = parse_features(SAMSUNG).unwrap();
     assert_eq!(samsung, 0x038B_CF46_007F_8AD0);
     assert!(supported_by(samsung));
-    assert!(!supported_by(parse_features("0x5A7FFFF7,0x1E").unwrap()));
-    assert!(
-        !supported_by(parse_features("0x445F8A00,0x1C340").unwrap()),
-        "speaker"
-    );
+    assert!(supported_by(parse_features(MAC).unwrap()));
+    let apple_tv_4k = parse_features("0x4A7FDFD5,0x3C177FDE").unwrap();
+    assert!(supported_by(apple_tv_4k));
+    let apple_tv_3 = parse_features("0x5A7FFFF7,0x1E").unwrap();
+    assert!(!supported_by(apple_tv_3));
+    let speaker = parse_features("0x445F8A00,0x1C340").unwrap();
+    assert!(!supported_by(speaker), "speaker");
     assert!(parse_features("x").is_none());
 }
 

@@ -1,6 +1,6 @@
 # AirPlay 2: stato del lavoro
 
-Aggiornato al 25 dicembre 2026. Lavoro **sperimentale**.
+Aggiornato al 26 dicembre 2026. Lavoro **sperimentale**.
 
 ## Duplicazione dello schermo sulle TV senza FairPlay
 
@@ -26,7 +26,34 @@ Aggiornato al 25 dicembre 2026. Lavoro **sperimentale**.
 Sulla Samsung sono confermati la parte finale del record `avcC` (`02 00 00 00`), il primo ordine dei `SETUP`, l'orologio NTP e il ritardo di 250 ms. Il ricevitore simulato conferma solo la coerenza interna. Da verificare:
 
 - il comportamento con «Richiedi codice: ogni volta»;
-- i modelli che annunciano PTP: qui si usa solo NTP.
+- i modelli che annunciano PTP: tranne le Apple TV, qui si usa NTP.
+
+### Mac
+
+macOS 26 annuncia FairPlay (bit 14, `features` `0x4A7FCFD5,0x38174FDE`) ma accetta la sessione descritta sopra senza `/fp-setup`: la chiave del video deriva dal segreto dell'abbinamento. Il primo `SETUP` resta in attesa finché l'utente non preme «Accetta» nella notifica; dopo 15 secondi, o con «Rifiuta», risponde 400 (nei log di ControlCenter: `User denied AirPlay connection`). Per questo ai Mac non si ripropone la sessione nell'altro ordine: comparirebbe una seconda notifica.
+
+Provato il 26 dicembre 2026 su MacBook Air M1, macOS 26.6.2 (`sourceVersion` 960.13.1), con mittente sullo stesso Mac.
+
+### Apple TV recenti (da provare)
+
+[doubletake](https://github.com/omarroth/doubletake), provato su Apple TV 4K (`AppleTV11,1`, `AppleTV14,1`) e su Mac, usa per entrambi lo stesso percorso: anche lì la chiave del video deriva dal segreto dell'abbinamento, non da FairPlay. Un'Apple TV 4K annuncia `0x4A7FDFD5,0x3C177FDE`: i bit del Mac più 12, 44, 45 e 58. Per questo `mirror` accetta chi annuncia FairPlay insieme al pairing HomeKit (bit 46).
+
+Con le Apple TV (`model` `AppleTV*` e bit 46) `mirror` segue il comportamento di doubletake, riscritto senza copiarne il codice:
+
+- **codice sullo schermo**: `X-Apple-HKP: 5` con `X-Apple-Client-ID`; in M5 il TLV `0x12` porta il permesso `com.apple.ScreenCapture` (OPACK). Pair-verify usa lo stesso tipo, con `X-Apple-PD: 1`: per questo le credenziali salvate finiscono con `:screen`. Se la Apple TV rifiuta il tipo 5 si passa al 3;
+- **orologio**: `timingProtocol: PTP` con `timingPeerInfo`. La Apple TV dà il nome del suo orologio (`ClockID`) nella risposta o in un evento `updateTimingPeerInfo`; l'ora si ricava da `X-Apple-RequestReceivedTimestamp` + `X-Apple-ProcessingTime`. Il nome va nei byte 40–47 dell'intestazione dei fotogrammi e nei pacchetti audio `0xD7`. Senza nome entro 2 secondi si ricomincia con NTP.
+
+Il metodo presume che quelle date e l'orologio PTP abbiano la stessa origine. **Sul Mac non è così**: nella prova l'orologio PTP segnava 4760 s e le date 305224 s, e i fotogrammi non venivano mai mostrati. Se una Apple TV resta ferma sul primo fotogramma, è la prima cosa da controllare.
+
+FairPlay (`/fp-setup`) non è implementato: doubletake lo esegue prima del `SETUP`, e nessuna fonte trovata dice se una Apple TV accetta di saltarlo. Le implementazioni note contengono costanti ricavate dal software di Apple.
+
+### Password del ricevitore
+
+Con «Richiedi password» il Mac accende il bit 7 (`0x80`) di `statusFlags` in `/info` (`0x4` → `0x284`). La password prende il posto di `3939` nell'abbinamento di passaggio (`X-Apple-HKP: 4`) e la sessione prosegue come sopra. Osservato su macOS 26.6.2:
+
+- con `3939` o una password errata, M4 porta l'errore 2; per il secondo successivo ogni M1 riceve l'errore 3 con l'attesa in secondi (TLV `0x08`), anche con la password giusta. La libreria aspetta e riprova una volta;
+- l'abbinamento permanente (`X-Apple-HKP: 3`) riesce con la password al posto del codice, ma dopo pair-verify il `SETUP` risponde 401 con `WWW-Authenticate: Digest realm="airplay"`: le credenziali salvate non bastano. La risposta Digest non è implementata, perché l'abbinamento di passaggio con la password la rende superflua;
+- la richiesta «Accetta» compare comunque.
 
 Fonte del protocollo: [MirrorBridge](https://github.com/draczer01/mirrorbridge) (MIT, vedi `THIRD_PARTY_NOTICES.md`), esclusa la sua cartella `fairplay/`.
 

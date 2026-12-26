@@ -6,7 +6,7 @@ UnyCast discovers media receivers on a local network and exposes controls to the
 |---|---|---|
 | Google Cast | IPv4 mDNS | Experimental HTTP(S) media and live streams via the Default Media Receiver |
 | DLNA | IPv4 SSDP | Experimental HTTP(S) media via AVTransport |
-| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on AirPlay 1 receivers; screen mirroring to AirPlay 2 TVs without FairPlay (tested on a Samsung TU7000) |
+| AirPlay | IPv4 mDNS | Experimental media from a URL and live HLS on AirPlay 1 receivers; screen mirroring to AirPlay 2 TVs without FairPlay (tested on a Samsung TU7000) and to Macs (tested on macOS 26, accept the request on screen) |
 
 ## Use an endpoint selected by the host
 
@@ -84,4 +84,4 @@ const credentials = await pairing.finish(codeFromUser); // keep it like a passwo
 const session = await mirror(endpoint, stream, { airplayCredentials: credentials });
 ```
 
-`mirror` fails with `PairingRequired` when the TV wants a code and has no valid pairing. The TV reads the sender's clock over UDP: allow incoming UDP in the firewall (ports 7880-7889 are tried first), or `status` fails with `NetworkUnreachable`. `targetDelayMs` (default 250) can be raised if the TV drops pictures or sound.
+`mirror` fails with `PairingRequired` when the TV wants a code and has no valid pairing. It fails with `PasswordRequired` when the receiver (a Mac, for example) is protected by a password: ask the user and pass `airplayPassword` at every session, a saved pairing does not replace it. A wrong password gives `ReceiverRejected`. The TV reads the sender's clock over UDP: allow incoming UDP in the firewall (ports 7880-7889 are tried first), or `status` fails with `NetworkUnreachable`. `targetDelayMs` (default 250) can be raised if the TV drops pictures or sound.

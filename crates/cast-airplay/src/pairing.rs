@@ -21,6 +21,11 @@ pub(crate) mod tlv {
     pub const PROOF: u8 = 0x04;
     pub const STATE: u8 = 0x06;
     pub const ERROR: u8 = 0x07;
+    /// Seconds to wait after a wrong code, with error `BACKOFF`.
+    pub const RETRY_DELAY: u8 = 0x08;
+    pub const BACKOFF: u8 = 3;
+    /// What the sender asks to be allowed to do (OPACK).
+    pub const PERMISSIONS: u8 = 0x12;
     pub const FLAGS: u8 = 0x13;
 
     /// TLV8: values longer than 255 bytes are split in consecutive items of the same type.

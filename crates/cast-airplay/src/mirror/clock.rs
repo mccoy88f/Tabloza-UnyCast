@@ -3,7 +3,8 @@
 //! is the monotonic one, not the time of day.
 
 use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const SECOND: u64 = 1_000_000_000;
@@ -52,6 +53,73 @@ pub(crate) fn timing_request() -> [u8; 32] {
     request[..4].copy_from_slice(&[0x80, 0xD2, 0, 7]);
     request[24..].copy_from_slice(&ntp(now()).to_be_bytes());
     request
+}
+
+/// Clock readings from the receiver kept to follow its drift: a minute of feedback answers.
+const READINGS: usize = 30;
+
+/// The receiver's own clock (`timingProtocol` PTP), on which Apple receivers want the times of
+/// pictures and sound. They name it in the answer to SETUP and date every answer with it, so
+/// reading those dates is enough. Unset, times stay on the session clock, read over NTP.
+#[derive(Default)]
+pub(crate) struct Timeline {
+    id: AtomicU64,
+    /// Receiver clock minus session clock.
+    offset: AtomicI64,
+    readings: Mutex<VecDeque<i64>>,
+    /// The session was set up on the receiver's clock.
+    wanted: AtomicBool,
+}
+
+impl Timeline {
+    /// Name of the receiver's clock, 0 if times are on the session clock.
+    pub fn id(&self) -> u64 {
+        self.id.load(Ordering::Relaxed)
+    }
+
+    pub fn has_readings(&self) -> bool {
+        self.readings
+            .lock()
+            .is_ok_and(|readings| !readings.is_empty())
+    }
+
+    /// Whether the session is on the receiver's clock; if not, names given later are ignored.
+    pub fn want(&self, wanted: bool) {
+        self.wanted.store(wanted, Ordering::SeqCst);
+        if !wanted {
+            self.id.store(0, Ordering::SeqCst);
+        }
+    }
+
+    pub fn follow(&self, id: u64) {
+        if self.wanted.load(Ordering::SeqCst) {
+            self.id.store(id, Ordering::SeqCst);
+        }
+    }
+
+    /// The receiver's clock said `receiver_ms` in an answer that arrived at `arrived`. The way
+    /// back only makes a reading look late: the largest difference is the closest.
+    pub fn read(&self, receiver_ms: u64, arrived: u64) {
+        let Ok(receiver) = i64::try_from(receiver_ms.saturating_mul(1_000_000)) else {
+            return;
+        };
+        if let Ok(mut readings) = self.readings.lock() {
+            if readings.len() == READINGS {
+                readings.pop_front();
+            }
+            readings.push_back(receiver - arrived as i64);
+            let best = readings.iter().max().copied().unwrap_or_default();
+            self.offset.store(best, Ordering::Relaxed);
+        }
+    }
+
+    /// A time of the session clock on the clock the receiver follows.
+    pub fn at(&self, ns: u64) -> u64 {
+        if self.id() == 0 {
+            return ns;
+        }
+        ns.saturating_add_signed(self.offset.load(Ordering::Relaxed))
+    }
 }
 
 /// Puts the host's presentation times on the session clock. The host pushes each frame some time
@@ -103,6 +171,28 @@ mod tests {
         assert_eq!(reply[16..24], ntp(received).to_be_bytes());
         assert!(timing_reply(&reply, received).is_none());
         assert!(timing_reply(&request[..20], received).is_none());
+    }
+
+    #[test]
+    fn follows_the_receivers_clock_by_its_fastest_answers() {
+        let timeline = Timeline::default();
+        timeline.read(5_000, 1_000_000_000);
+        assert_eq!(timeline.at(7), 7, "no receiver clock");
+        timeline.follow(9);
+        assert_eq!(timeline.at(7), 7, "not asked for");
+        timeline.want(true);
+        timeline.follow(9);
+        assert_eq!(timeline.at(1_000_000_000), 5_000_000_000);
+        // 30 ms on the way back: not believed. 2 ms less than the first: better.
+        timeline.read(6_000, 2_030_000_000);
+        assert_eq!(timeline.at(1_000_000_000), 5_000_000_000);
+        timeline.read(7_000, 2_998_000_000);
+        assert_eq!(timeline.at(1_000_000_000), 5_002_000_000);
+        // A slower receiver clock is followed once the old readings are gone.
+        for n in 0..READINGS as u64 {
+            timeline.read(8_000 + n * 1000, 4_010_000_000 + n * SECOND);
+        }
+        assert_eq!(timeline.at(1_000_000_000), 4_990_000_000);
     }
 
     #[test]

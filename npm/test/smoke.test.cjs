@@ -31,6 +31,9 @@ test('maps endpoints and typed failures across Node-API', async () => {
       unycast.mirror(airplay, stream, { transport: 'streaming', airplayCredentials: 'x' }),
       { code: 'PairingRequired' },
     );
+    await assert.rejects(
+      unycast.mirror(airplay, stream, { transport: 'streaming', airplayPassword: 1 }),
+    );
   } finally {
     stream.close();
   }

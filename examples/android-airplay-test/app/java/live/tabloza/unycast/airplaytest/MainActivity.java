@@ -177,7 +177,7 @@ public final class MainActivity extends Activity {
         note("Ricevitore " + (list.getChildCount() + 1) + ": " + kind);
         String about = "mirror".equals(kind) ? "AirPlay 2, duplicazione"
                 : "url".equals(kind) ? "AirPlay 1, video da indirizzo"
-                : "Apple TV o Mac con FairPlay: prova solo il video da indirizzo";
+                : "Apple TV meno recenti con FairPlay: prova solo il video da indirizzo";
         list.addView(button(receiver.optString("name") + "\n" + about, view -> {
             if (busy || running) return;
             note("Scelto: " + kind + ", ritardo " + delays.getCheckedRadioButtonId() + " ms");

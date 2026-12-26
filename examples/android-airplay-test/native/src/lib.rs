@@ -113,7 +113,7 @@ pub extern "system" fn Java_live_tabloza_unycast_airplaytest_Native_discover(
                 let kind = match (refused(Mode::Media), refused(Mode::Mirror)) {
                     (true, false) => "mirror",
                     (false, _) => "url",
-                    // Apple TV, Mac: offered only to check whether video from a URL starts.
+                    // Older Apple TVs: offered only to check whether video from a URL starts.
                     (true, true) => "excluded",
                 };
                 found.push(json!({"name": device.name, "kind": kind, "endpoint": endpoint}));

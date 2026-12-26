@@ -13,7 +13,7 @@
 
 Verifica locale su Linux x86_64 con Rust 1.91.1. Formattazione, Clippy, build con lockfile e tre test passati. La CLI ha chiuso correttamente la finestra di ricerca e prodotto un array JSON vuoto nel cloud. La scadenza TTL sulla rete reale e il supporto su Windows, macOS e TV restano da verificare.
 
-Il repository GitHub esistente è `mccoy88f/Tabloza-UnyCast`. Licenza MIT, © 2026 Antonello Migliorelli (file `LICENSE`).
+Il repository GitHub esistente è `mccoy88f/Tabloza-UnyCast`. Licenza PolyForm Noncommercial 1.0.0, © 2026 Antonello Migliorelli (file `LICENSE`); uso commerciale su richiesta.
 
 ## Prototipo pagina evento
 
@@ -93,3 +93,11 @@ Prova del 3 dicembre 2026 sull'app «Android AirPlay» della BRAVIA (si presenta
 - Corretta l'affermazione precedente: FairPlay serve per Apple TV e Mac, non per le TV che non lo annunciano (Samsung, LG, TCL).
 - `mirror` invia H.264 e ALAC cifrati alle TV AirPlay 2 con abbinamento a codice; `airplayPairStart`, `airplayCredentials` e `targetDelayMs` disponibili anche in Node.
 - Prove **con fixture**: ricevitore simulato in Rust, test Node del binding su Linux x64. Prove **su hardware**: Samsung TU7000, immagini e suono sincronizzati, senza codice. Un ricevitore con FairPlay non riproduce nemmeno il video da URL (403, oppure 200 senza scaricare il flusso): Mac e Apple TV recenti restano esclusi. Dettagli in [airplay2-sessione](airplay2-sessione.md).
+
+## Duplicazione AirPlay 2 sui Mac (26 dicembre 2026)
+
+- Corretta l'affermazione precedente: i Mac annunciano FairPlay (bit 14) ma accettano la stessa sessione delle TV, senza handshake FairPlay. Discovery e `mirror` li riconoscono dal pairing HomeKit (bit 46).
+- Prova **su hardware**: MacBook Air M1 con macOS 26.6.2, mittente sullo stesso Mac, 720p30, abbinamento di passaggio. Immagini a tutto schermo; dai log del ricevitore nessun fotogramma scartato e nessun pacchetto audio perso. Restano da provare un mittente su un altro dispositivo e l'ascolto della sincronia.
+- **Password** del ricevitore: `airplay_password` in Rust, `airplayPassword` in Node, `UNYCAST_AIRPLAY_PASSWORD` nella CLI; nuovo errore `PasswordRequired`. Provata sullo stesso Mac dalla CLI: assente, errata e giusta (sessione in `playing`, dopo «Accetta»). Non provata su TV.
+- Le Apple TV 4K annunciano gli stessi bit e ora `mirror` ci prova, con l'abbinamento per chi invia lo schermo (`X-Apple-HKP: 5`) e sull'orologio della Apple TV (PTP), con ripiego su abbinamento 3 e NTP: solo ricevitore simulato, **nessuna prova su hardware**.
+- Il PTP è stato provato sul Mac e **scartato lì**: sessione in `playing` ma 222 fotogrammi ricevuti e nessuno mostrato. I Mac restano su NTP. Dettagli in [airplay2-sessione](airplay2-sessione.md).
