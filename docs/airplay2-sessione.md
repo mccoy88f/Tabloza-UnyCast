@@ -49,7 +49,21 @@ Il metodo presume che quelle date e l'orologio PTP abbiano la stessa origine. **
 
 FairPlay (`/fp-setup`) non è implementato: doubletake lo esegue prima del `SETUP`, e nessuna fonte trovata dice se una Apple TV accetta di saltarlo. Le implementazioni note contengono costanti ricavate dal software di Apple. Verifica del 26 dicembre 2026: anche [Kite](https://github.com/itsHenry35/Kite) e il [ramo di pyatv](https://github.com/lcd1232/pyatv/pull/1) provato su tvOS 27 eseguono `/fp-setup`.
 
-Strada alternativa senza FairPlay, non implementata: il **video da URL** sulle Apple TV recenti. `POST /play` lì non basta più; servono un `SETUP` con uno stream di tipo 130, PTP e la coda di riproduzione su `POST /command` ([pyatv #2899](https://github.com/postlund/pyatv/pull/2899), provato su tvOS 26.5). Con una playlist HLS dal vivo il ritardo sarebbe di alcuni secondi.
+### Video da URL nella coda (`mirror/queue.rs`)
+
+Strada senza FairPlay: il ricevitore scarica da solo la playlist HLS. `POST /play` non mostra più niente sui ricevitori recenti; servono, in ordine:
+
+1. sulle Apple TV, una seconda sessione `isRemoteControlOnly` (`timingProtocol: None`) aperta accanto: senza, su tvOS 26.6 il video veniva scaricato ma non mostrato;
+2. `SETUP` senza `isScreenMirroringSession`, canale eventi, `GET /info` in RTSP (in HTTP tvOS 27 risponde 403), `RECORD`;
+3. `SETUP` di uno stream di tipo 130, che dà lo `streamID`;
+4. `POST /command` in **HTTP/1.1** sulla stessa connessione: `insertPlayQueueItem`, `setProperty` (due), `setRate 1`. Nessun `/feedback` in mezzo;
+5. attesa di `playbackState: playing` sul canale eventi.
+
+L'orologio è NTP; se una Apple TV non parte si riprova con PTP. Fermare = chiudere la sessione (`stop` mette solo in pausa).
+
+Fonti dei fatti, senza copia di codice: discussioni di pyatv [#2846](https://github.com/postlund/pyatv/pull/2846) e [#2899](https://github.com/postlund/pyatv/pull/2899), provate dagli autori su tvOS 26.5–27.2.1 (anche dirette HLS), e note di [send-airplay2](https://github.com/ilyalissoboi/send-airplay2). Su tvOS **27.2** due persone segnalano problemi (una: chiusura dopo circa 30 secondi), risolti per una di loro con la 27.2.1.
+
+Prova del 26 dicembre 2026 su MacBook Air M1, macOS 26, con password: immagini e suono visti e sentiti in una prova di 24 secondi, poi un minuto sempre «playing» senza chiusure, segmenti da 1 secondo. AVPlayer sullo stesso flusso: 35 secondi senza blocchi. **Apple TV vera: da provare.**
 
 ### Password del ricevitore
 

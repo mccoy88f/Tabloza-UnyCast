@@ -37,6 +37,8 @@ struct Behaviour {
     declined: bool,
     /// Protected by this password.
     password: Option<&'static str>,
+    /// Take a video from a URL without ever showing it.
+    never_plays: bool,
     /// Close the video connection after the first picture.
     hang_up: bool,
 }
@@ -57,6 +59,8 @@ enum AppleTv {
 enum Seen {
     Request(String),
     Setup(Value),
+    /// Head and content of a play queue command.
+    Command(String, Value),
     /// Type, time, keyframe and content of a video packet.
     Video(u8, u64, bool, Vec<u8>),
     /// Clock named by a picture.
@@ -83,7 +87,7 @@ impl Tv {
         let address = listener.local_addr().unwrap();
         let (tx, seen) = mpsc::channel();
         thread::spawn(move || {
-            let mut controller = None;
+            let controller = Arc::new(Mutex::new(None));
             let locked = Arc::new(AtomicBool::new(false));
             for socket in listener.incoming().flatten() {
                 let mut tv = Receiver {
@@ -94,11 +98,11 @@ impl Tv {
                     behaviour,
                     locked: locked.clone(),
                     password_proved: false,
+                    pushes: None,
                     tx: tx.clone(),
                 };
-                if tv.serve(&mut controller).is_none() {
-                    continue;
-                }
+                let controller = controller.clone();
+                thread::spawn(move || tv.serve(&controller));
             }
         });
         Self { address, seen }
@@ -130,6 +134,8 @@ struct Receiver {
     /// A wrong password makes the receiver refuse the next attempt.
     locked: Arc<AtomicBool>,
     password_proved: bool,
+    /// Further events to send.
+    pushes: Option<mpsc::Sender<Vec<u8>>>,
     tx: mpsc::Sender<Seen>,
 }
 
@@ -174,7 +180,7 @@ impl Receiver {
         self.socket.write_all(&out).ok()
     }
 
-    fn serve(&mut self, controller: &mut Option<Vec<u8>>) -> Option<()> {
+    fn serve(&mut self, controller: &Mutex<Option<Vec<u8>>>) -> Option<()> {
         let mut ports = None;
         loop {
             let request = self.read()?;
@@ -191,8 +197,8 @@ impl Receiver {
                     self.reply(400, &[])?
                 }
                 (_, "/pair-pin-start") => self.reply(200, &[])?,
-                (_, "/pair-setup") => self.pair_setup(&request, controller)?,
-                (_, "/pair-verify") => self.pair_verify(&request, controller)?,
+                (_, "/pair-setup") => self.pair_setup(&request, &mut *controller.lock().ok()?)?,
+                (_, "/pair-verify") => self.pair_verify(&request, &mut *controller.lock().ok()?)?,
                 ("GET", "/info") => {
                     let features = if self.behaviour.apple_tv.is_some() {
                         APPLE_TV
@@ -231,7 +237,14 @@ impl Receiver {
                 ("SETUP", _) if self.behaviour.password.is_some() && !self.password_proved => {
                     self.reply(401, &[])?
                 }
-                ("SETUP", _) if self.behaviour.declined => self.reply(400, &[])?,
+                ("SETUP", _)
+                    if self.behaviour.declined
+                        && bplist::decode(&request.body)
+                            .is_some_and(|body| body.get("isScreenMirroringSession").is_some()) =>
+                {
+                    self.reply(400, &[])?
+                }
+                ("POST", "/command") => self.command(&request)?,
                 ("SETUP", _) => self.setup(&request, &mut ports)?,
                 _ => self.reply(200, &[])?,
             }
@@ -450,6 +463,13 @@ impl Receiver {
         }
         let mut accepted = Vec::new();
         for stream in streams {
+            if stream.get("type")?.int()? == 130 {
+                accepted.push(dict([
+                    ("type", Value::Int(130)),
+                    ("streamID", Value::Int(3)),
+                ]));
+                continue;
+            }
             let id = stream.get("streamConnectionID")?.int()?;
             let (kind, ports) = match stream.get("type")?.int()? {
                 96 => {
@@ -472,6 +492,31 @@ impl Receiver {
         self.reply(200, &bplist::encode(&Value::Dict(answer)))
     }
 
+    fn command(&mut self, request: &Request) -> Option<()> {
+        let outer = bplist::decode(&request.body)?;
+        let Value::Data(data) = outer.get("params")?.get("data")? else {
+            return None;
+        };
+        let command = bplist::decode(data)?;
+        let starts = command.get("type")?.text()? == "setRate";
+        let _ = self.tx.send(Seen::Command(request.head.clone(), command));
+        self.reply(200, &[])?;
+        if starts {
+            let last = if self.behaviour.never_plays {
+                "stopped"
+            } else {
+                "playing"
+            };
+            for state in ["loading", last] {
+                let event =
+                    bplist::dictionary([("type", "playbackState".into()), ("name", state.into())]);
+                let body = bplist::dictionary([("params", dict([("data", Value::Data(event))]))]);
+                let _ = self.pushes.as_ref()?.send(body);
+            }
+        }
+        Some(())
+    }
+
     fn ask_time(&self, clock: UdpSocket, port: u16) {
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -490,10 +535,12 @@ impl Receiver {
     }
 
     /// Sends one request on the event channel and reports the answer.
-    fn events(&self, names_clock: bool) -> Option<u16> {
+    fn events(&mut self, names_clock: bool) -> Option<u16> {
         let listener = TcpListener::bind("127.0.0.1:0").ok()?;
         let port = listener.local_addr().ok()?.port();
         let (tx, mut channel) = (self.tx.clone(), Secure::events(&self.secret)?.reversed());
+        let (pushes, later) = mpsc::channel::<Vec<u8>>();
+        self.pushes = Some(pushes);
         thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let body = if names_clock {
@@ -515,6 +562,17 @@ impl Receiver {
             let read = socket.read(&mut chunk).unwrap();
             let answer = channel.open(&chunk[..read]).unwrap();
             let _ = tx.send(Seen::Event(String::from_utf8(answer).unwrap()));
+            for body in later {
+                let mut request = format!(
+                    "POST /command RTSP/1.0\r\nCSeq: 32\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                request.extend_from_slice(&body);
+                if socket.write_all(&channel.seal(&request)).is_err() {
+                    return;
+                }
+            }
             let _ = socket.read(&mut chunk);
         });
         Some(port)
@@ -931,6 +989,105 @@ fn pairs_with_an_apple_tv_as_a_sender_of_its_screen() {
     let credentials = tv.pair();
     assert!(!credentials.encode().ends_with(":screen"));
     start(tv.address, Some(&credentials), None).unwrap();
+}
+
+#[test]
+fn plays_a_url_from_the_queue_of_an_apple_tv() {
+    let tv = apple_tv(AppleTv::ClockAtOnce);
+    let credentials = tv.pair();
+    let url = "http://127.0.0.1:9/live.m3u8";
+    let playing = queue::start(tv.address, Some(&credentials), url).unwrap();
+    assert_eq!(playing.status().unwrap(), PlaybackState::Playing);
+    let (mut setups, mut commands) = (Vec::new(), Vec::new());
+    tv.wait(|seen| {
+        match seen {
+            Seen::Setup(body) => setups.push(body),
+            Seen::Command(head, command) => commands.push((head, command)),
+            _ => {}
+        }
+        (commands.len() == 4).then_some(())
+    });
+    assert!(
+        setups
+            .iter()
+            .all(|s| s.get("isScreenMirroringSession").is_none())
+    );
+    assert_eq!(
+        setups[0].get("isRemoteControlOnly"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(setups[1].get("timingProtocol").unwrap().text(), Some("NTP"));
+    for (head, _) in &commands {
+        assert!(head.starts_with("POST /command HTTP/1.1"));
+        assert!(head.contains("X-Apple-StreamID: 3\r\n"));
+    }
+    let item = commands[0].1.get("item").unwrap();
+    assert_eq!(item.get("Content-Location").unwrap().text(), Some(url));
+    assert_eq!(commands[3].1.get("type").unwrap().text(), Some("setRate"));
+    assert_eq!(playing.stop().unwrap(), StopOutcome::Stopped);
+    assert_eq!(playing.stop().unwrap(), StopOutcome::Stopped);
+    assert_eq!(playing.status().unwrap(), PlaybackState::Idle);
+}
+
+/// A recent Apple TV gets the live playlist; one that does not show it gets the screen.
+#[test]
+fn an_apple_tv_gets_the_playlist_then_the_screen() {
+    for never_plays in [false, true] {
+        let tv = Tv::start(Behaviour {
+            apple_tv: Some(AppleTv::ClockAtOnce),
+            never_plays,
+            ..Default::default()
+        });
+        let endpoint = samsung_endpoint(&tv);
+        let stream = unycast::Stream::start(Default::default()).unwrap();
+        for n in 0..5 {
+            stream.push_video(&keyframe(), n * 2_000_000, true).unwrap();
+        }
+        let options = unycast::CastOptions {
+            airplay_credentials: Some(tv.pair().encode()),
+            ..Default::default()
+        };
+        let mut session = unycast::mirror_with(&endpoint, &stream, options).unwrap();
+        let (mut url, mut screen) = (None, false);
+        for seen in tv.seen.try_iter() {
+            match seen {
+                Seen::Command(_, command) => {
+                    if let Some(item) = command.get("item").and_then(|i| i.get("Content-Location"))
+                    {
+                        url = item.text().map(str::to_owned);
+                    }
+                }
+                Seen::Setup(body) => screen |= body.get("isScreenMirroringSession").is_some(),
+                _ => {}
+            }
+        }
+        assert!(url.unwrap().ends_with("/live.m3u8"));
+        assert_eq!(screen, never_plays);
+        assert_eq!(session.stop().unwrap(), unycast::StopOutcome::Stopped);
+    }
+}
+
+#[test]
+fn changes_clock_then_gives_up_when_the_video_does_not_show() {
+    let tv = Tv::start(Behaviour {
+        apple_tv: Some(AppleTv::ClockAtOnce),
+        never_plays: true,
+        ..Default::default()
+    });
+    let url = "http://127.0.0.1:9/live.m3u8";
+    let error = queue::start(tv.address, Some(&tv.pair()), url)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::ReceiverRejected);
+    let clocks: Vec<_> = tv
+        .seen
+        .try_iter()
+        .filter_map(|seen| match seen {
+            Seen::Setup(body) => Some(body.get("timingProtocol")?.text()?.to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clocks, ["None", "NTP", "None", "PTP"]);
 }
 
 fn with_password(password: &str) -> Access<'_> {

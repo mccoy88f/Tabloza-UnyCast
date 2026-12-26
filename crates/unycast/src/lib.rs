@@ -73,7 +73,8 @@ pub fn probe_media(endpoint: &Endpoint) -> Result<(), CastError> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Transport {
     /// Google Cast: Cast Streaming when the receiver accepts it, otherwise HLS.
-    /// AirPlay: screen mirroring on AirPlay 2 receivers, HLS on the others.
+    /// AirPlay: screen mirroring on AirPlay 2 receivers, HLS on the others. Recent Apple TVs get
+    /// HLS first, and mirroring if they do not show it: they are likely to want FairPlay for that.
     #[default]
     Auto,
     /// Cast Streaming or AirPlay 2 screen mirroring only (less than a second of delay).
@@ -220,7 +221,27 @@ pub fn mirror_with(
                 || (options.transport == Transport::Auto
                     && announced_unsupported(endpoint, Mode::Media)) =>
         {
+            if options.transport == Transport::Auto
+                && cast_airplay::mirror::queue::is_apple_tv(address)
+            {
+                match mirror_queue(endpoint, address, stream, &options) {
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            ErrorCode::ReceiverRejected
+                                | ErrorCode::UnsupportedMode
+                                | ErrorCode::Timeout
+                        ) => {}
+                    result => return result,
+                }
+            }
             mirror_airplay(endpoint, address, stream, &options)
+        }
+        Backend::AirPlay(address)
+            if announced_unsupported(endpoint, Mode::Media)
+                && cast_airplay::mirror::queue::supported_by(address) =>
+        {
+            mirror_queue(endpoint, address, stream, &options)
         }
         // Other AirPlay receivers fetch the HLS playlist themselves (`POST /play`). They keep up
         // close to the live edge: one segment behind measured about 2 s with 0.5 s segments.
@@ -263,6 +284,7 @@ impl Session {
             Playback::AirPlay(playback) => playback.status(),
             Playback::Streaming(playback) => playback.status(),
             Playback::AirPlayMirror(playback) => playback.mirroring.status(),
+            Playback::AirPlayQueue(playback) => playback.status(),
         }
     }
 
@@ -272,6 +294,7 @@ impl Session {
             Playback::Dlna(playback) => playback.stop(),
             Playback::AirPlay(playback) => playback.stop(),
             Playback::Streaming(playback) => playback.stop(),
+            Playback::AirPlayQueue(playback) => playback.stop(),
             Playback::AirPlayMirror(playback) => {
                 playback.sinks.remove(playback.sink);
                 playback.mirroring.stop()
@@ -286,6 +309,7 @@ enum Playback {
     AirPlay(Box<cast_airplay::Playback>),
     Streaming(StreamingPlayback),
     AirPlayMirror(AirPlayMirror),
+    AirPlayQueue(Box<cast_airplay::mirror::queue::Playing>),
 }
 
 /// An AirPlay 2 screen mirroring session fed by a `Stream` through a sink.
@@ -322,6 +346,41 @@ impl cast_stream::FrameSink for AirPlaySink {
     }
 }
 
+fn airplay_access<'a>(
+    credentials: Option<&'a cast_airplay::Credentials>,
+    options: &'a CastOptions,
+) -> cast_airplay::mirror::Access<'a> {
+    cast_airplay::mirror::Access {
+        credentials,
+        password: options
+            .airplay_password
+            .as_deref()
+            .filter(|p| !p.is_empty()),
+    }
+}
+
+/// Segments in the playlist before a receiver with a play queue is sent to it.
+const QUEUE_SEGMENTS: usize = 3;
+
+/// The HLS playlist in the play queue of an Apple receiver.
+fn mirror_queue(
+    endpoint: &Endpoint,
+    address: SocketAddr,
+    stream: &Stream,
+    options: &CastOptions,
+) -> Result<Session, CastError> {
+    let credentials = airplay_credentials(options)?;
+    let access = airplay_access(credentials.as_ref(), options);
+    stream.wait_ready(QUEUE_SEGMENTS, Duration::from_secs(15))?;
+    let url = stream.url_for(address.ip())?;
+    let playing = cast_airplay::mirror::queue::start(address, access, &url)?;
+    Ok(Session {
+        endpoint_id: endpoint.id.clone(),
+        protocol: endpoint.protocol,
+        playback: Playback::AirPlayQueue(Box::new(playing)),
+    })
+}
+
 fn mirror_airplay(
     endpoint: &Endpoint,
     address: SocketAddr,
@@ -329,13 +388,7 @@ fn mirror_airplay(
     options: &CastOptions,
 ) -> Result<Session, CastError> {
     let credentials = airplay_credentials(options)?;
-    let access = cast_airplay::mirror::Access {
-        credentials: credentials.as_ref(),
-        password: options
-            .airplay_password
-            .as_deref()
-            .filter(|p| !p.is_empty()),
-    };
+    let access = airplay_access(credentials.as_ref(), options);
     let mirroring = Arc::new(cast_airplay::mirror::start(
         address,
         access,

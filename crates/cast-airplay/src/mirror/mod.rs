@@ -5,13 +5,14 @@
 //! itself with NTP timing, a sound stream (type 96) and a video stream (type 110). Video goes
 //! over TCP, sound over UDP. The receiver reads our clock over UDP, so incoming UDP must be
 //! allowed. Macs announce FairPlay yet take the same session without it, once someone accepts
-//! the request on their screen. Recent Apple TVs announce the same features and get the same
-//! session, not tried on a real one yet; older ones, without HomeKit pairing, are refused.
+//! the request on their screen. Recent Apple TVs announce the same features and can get the same
+//! session, not tried on a real one yet (see `queue` for what they get first); older ones, without HomeKit pairing, are refused.
 //!
 //! Protocol details follow the MirrorBridge project (see THIRD_PARTY_NOTICES).
 
 mod audio;
 mod clock;
+pub mod queue;
 mod video;
 
 use crate::bplist::{self, Value, dict};
@@ -122,6 +123,8 @@ struct Shared {
     timeline: clock::Timeline,
     keyframe_wanted: AtomicBool,
     pictures_sent: AtomicU64,
+    /// What the receiver says of a video it plays from a URL.
+    playback: Mutex<Option<PlaybackState>>,
 }
 
 impl Shared {
@@ -132,7 +135,7 @@ impl Shared {
     fn finish(&self, end: End) {
         if !self.over() {
             trace(&format!(
-                "mirroring ended ({end:?}) after {} pictures, {} clock requests",
+                "session ended ({end:?}) after {} pictures, {} clock requests",
                 self.pictures_sent.load(Ordering::Relaxed),
                 self.clock_requests.load(Ordering::Relaxed)
             ));
@@ -150,6 +153,10 @@ impl Shared {
         // Taken so that a thread about to wait does not miss the wake-up.
         drop(self.end.lock());
         self.wake.notify_all();
+    }
+
+    fn playback(&self) -> Option<PlaybackState> {
+        self.playback.lock().ok().and_then(|state| *state)
     }
 
     fn ended(&self) -> Option<End> {
@@ -901,6 +908,11 @@ fn serve_events(
                 trace_event(&request);
                 if let Some(id) = renamed_clock(&request) {
                     shared.timeline.follow(id);
+                }
+                if let Some(state) = queue::reported_state(&request)
+                    && let Ok(mut playback) = shared.playback.lock()
+                {
+                    *playback = Some(state);
                 }
                 let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n");
                 if socket.write_all(&channel.seal(reply.as_bytes())).is_err() {

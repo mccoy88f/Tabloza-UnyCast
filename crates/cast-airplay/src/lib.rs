@@ -269,10 +269,11 @@ impl Connection {
         headers: &[(&str, &str)],
     ) -> Result<Response, CastError> {
         let (content_type, content) = body.unwrap_or(("", b""));
-        let (protocol, agent) = if self.rtsp.is_some() {
-            ("RTSP/1.0", MIRROR_AGENT)
-        } else {
-            ("HTTP/1.1", USER_AGENT)
+        let (protocol, agent) = match &self.rtsp {
+            // The play queue takes HTTP, also in an RTSP session.
+            Some(_) if path == "/command" => ("HTTP/1.1", MIRROR_AGENT),
+            Some(_) => ("RTSP/1.0", MIRROR_AGENT),
+            None => ("HTTP/1.1", USER_AGENT),
         };
         let mut head = format!(
             "{method} {path} {protocol}\r\nUser-Agent: {agent}\r\nX-Apple-Client-Name: {}\r\nX-Apple-Device-ID: {}\r\nX-Apple-Session-ID: {session}\r\nContent-Length: {}\r\n",
