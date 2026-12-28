@@ -4,6 +4,10 @@
 
 Libreria Rust, con binding per Node.js ed Electron, per **trovare i ricevitori sulla rete locale e trasmettere loro media e audio/video dal vivo**: Google Cast, DLNA e AirPlay. Tabloza Companion è il primo host di riferimento. La libreria è agnostica: non conosce Tabloza e non cattura lo schermo; l'host codifica audio e video e la libreria li impacchetta, li serve e controlla il ricevitore.
 
+## Usata da Tabloza
+
+UnyCast è usata ufficialmente, con l'autorizzazione dell'autore, da **[Tabloza.live](https://www.tabloza.live)**, la piattaforma per le serate dal vivo: karaoke, quiz, bingo e giochi di gruppo condotti da un animatore, con il pubblico che gioca dal telefono. Dentro Tabloza Companion, l'app della piattaforma per computer e Android, porta lo schermo della serata sulla TV senza cavi.
+
 ## Stato (3 dicembre 2026)
 
 | Funzione | Google Cast | DLNA | AirPlay |
@@ -104,6 +108,6 @@ Google Cast, Chromecast e Android TV sono marchi di Google LLC. AirPlay e Apple 
 
 © 2026 Antonello Migliorelli, [PolyForm Noncommercial 1.0.0](LICENSE): uso, modifica e condivisione liberi per scopi non commerciali, conservando l'indicazione dell'autore.
 
-**L'uso commerciale richiede un permesso**, concesso caso per caso: si chiede aprendo una [issue](https://github.com/mccoy88f/Tabloza-UnyCast/issues).
+[Tabloza.live](https://www.tabloza.live) è autorizzata all'uso commerciale. Per tutti gli altri **l'uso commerciale richiede un permesso**, concesso caso per caso: si chiede aprendo una [issue](https://github.com/mccoy88f/Tabloza-UnyCast/issues).
 
 Le dipendenze mantengono le proprie licenze (MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense e, per Symphonia, MPL-2.0), elencate in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
