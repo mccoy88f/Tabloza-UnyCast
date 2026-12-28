@@ -54,6 +54,7 @@ const staging = mkdtempSync(join(artifacts, 'native-'));
 try {
   copyFileSync(join(cargoTarget, target, 'release', binary), join(staging, 'unycast.node'));
   copyFileSync(join(npmDirectory, 'LICENSE'), join(staging, 'LICENSE'));
+  copyFileSync(join(root, 'THIRD_PARTY_LICENSES.txt'), join(staging, 'THIRD_PARTY_LICENSES.txt'));
   writeFileSync(join(staging, 'package.json'), JSON.stringify({
     name,
     version: manifest.version,
@@ -64,7 +65,7 @@ try {
     cpu: [cpu],
     ...(libc ? { libc: [libc] } : {}),
     main: 'unycast.node',
-    files: ['unycast.node'],
+    files: ['unycast.node', 'THIRD_PARTY_LICENSES.txt'],
   }, null, 2) + '\n');
 
   for (const directory of [staging, npmDirectory]) {

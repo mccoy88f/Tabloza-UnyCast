@@ -94,7 +94,7 @@ Direct dependencies (versions pinned in `Cargo.lock`):
 
 Protocol references: Cast v2 frames follow the [Chromium definition](https://chromium.googlesource.com/chromium/src/+/main/components/media_router/common/providers/cast/channel/proto/cast_channel.proto); Cast Streaming was implemented using Chromium's [Open Screen](https://chromium.googlesource.com/openscreen/) (BSD-3-Clause) as a reference, without including its code. The MPEG‑TS muxer, HLS playlist and HTTP server are written in this project.
 
-Transitive dependencies also carry Unicode-3.0, BSD-3-Clause and ISC licences: list and obligations in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md). Before distributing binaries, complete the SPDX inventory with licence texts and an SBOM.
+Transitive dependencies also carry Unicode-3.0, BSD-3-Clause and ISC licences: list and obligations in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md). Ship [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), the full licence texts, with any binary; regenerate it with `node scripts/licenses.mjs` when dependencies change.
 
 ## Trademarks
 

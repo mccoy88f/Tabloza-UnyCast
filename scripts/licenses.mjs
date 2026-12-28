@@ -1,0 +1,113 @@
+// Scrive THIRD_PARTY_LICENSES.txt: i testi di licenza di tutto ciò che finisce nel modulo nativo
+// (`unycast-node`, ogni piattaforma). Va distribuito insieme ai binari.
+// Uso: node scripts/licenses.mjs [--check]   (--check: errore se il file non è aggiornato)
+import { execFileSync } from 'node:child_process';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const output = join(root, 'THIRD_PARTY_LICENSES.txt');
+const read = (path) => readFileSync(path, 'utf8').replace(/\r\n?/g, '\n').trim();
+const cargo = (...args) => execFileSync('cargo', args, {
+  cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'inherit'],
+});
+
+const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+// Pacchetti pubblicati senza il file di licenza: testo preso dal loro repository.
+const missing = [[
+  /^https:\/\/github\.com\/napi-rs\/napi-rs/,
+  `MIT License\n\nCopyright (c) 2020-present LongYinan\nCopyright (c) 2018 GitHub\n\n${MIT}`,
+]];
+
+function licenceFiles(directory) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile()
+      && /^(licen[sc]e|copying|copyright|notice|unlicense)([-_.]|$)/i.test(entry.name)
+      && !/\.(rs|py|sh|toml|json)$/i.test(entry.name))
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+const linked = new Set(cargo('tree', '--locked', '--package', 'unycast-node', '--edges', 'normal',
+  '--target', 'all', '--prefix', 'none', '--format', '{p}')
+  .split('\n').map((line) => line.split(' ').slice(0, 2).join(' ')));
+const packages = JSON.parse(cargo('metadata', '--locked', '--format-version', '1')).packages
+  .filter((item) => item.source && linked.has(`${item.name} v${item.version}`))
+  .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : 1));
+
+// Testi uguali a meno degli spazi: una volta sola, con l'elenco di chi li usa.
+const texts = new Map();
+function add(user, text) {
+  const key = text.replace(/\s+/g, ' ');
+  if (!texts.has(key)) texts.set(key, { text, users: [] });
+  const { users } = texts.get(key);
+  if (!users.includes(user)) users.push(user);
+}
+
+const notice = read(join(root, 'THIRD_PARTY_NOTICES.md'))
+  .match(/```text\n(MIT License\n\nCopyright \(c\) \d+ MirrorBridge contributors[\s\S]*?)\n```/);
+if (!notice) throw new Error('Licenza di MirrorBridge non trovata in THIRD_PARTY_NOTICES.md');
+add('MirrorBridge (AirPlay 2 mirroring protocol)', notice[1]);
+add('Rust standard library', `MIT License\n\nCopyright (c) The Rust Project Contributors\n\n${MIT}`);
+
+const list = [];
+for (const item of packages) {
+  const user = `${item.name} ${item.version}`;
+  const directory = dirname(item.manifest_path);
+  const files = licenceFiles(directory);
+  const fallback = missing.find(([repository]) => repository.test(item.repository ?? ''));
+  if (files.length === 0 && !fallback) {
+    throw new Error(`${user} (${item.license}) non contiene la licenza: aggiungila a "missing"`);
+  }
+  for (const file of files.sort()) {
+    const inside = relative(directory, dirname(file)).replaceAll('\\', '/');
+    add(inside ? `${user} (${inside})` : user, read(file));
+  }
+  if (files.length === 0) add(user, fallback[1]);
+  list.push(`- ${user}: ${item.license}\n  https://crates.io/crates/${item.name}/${item.version}`);
+}
+
+const line = '='.repeat(80);
+const content = [
+  `Tabloza UnyCast: third-party licences
+
+This software contains the components listed below, under their own licences. Where a component
+offers a choice ("OR"), every text it ships is reproduced.
+
+The Symphonia crates (symphonia-*) are under the Mozilla Public License 2.0 and are used
+unmodified. Their source code is available at https://github.com/pdeljanov/Symphonia and at the
+crates.io addresses below.
+
+The Rust standard library is under MIT OR Apache-2.0 (https://github.com/rust-lang/rust).
+
+Generated by scripts/licenses.mjs: do not edit.`,
+  list.join('\n'),
+  ...[...texts.values()].map(({ text, users }) => `${line}\n${users.join('\n')}\n${line}\n\n${text}`),
+].join('\n\n') + '\n';
+
+if (process.argv.includes('--check')) {
+  let current = '';
+  try { current = readFileSync(output, 'utf8').replace(/\r\n/g, '\n'); } catch { /* manca */ }
+  if (current !== content) {
+    console.error(`${basename(output)} non è aggiornato: esegui node scripts/licenses.mjs`);
+    process.exit(1);
+  }
+} else {
+  writeFileSync(output, content);
+}
+console.log(`${packages.length} pacchetti, ${texts.size} testi di licenza`);

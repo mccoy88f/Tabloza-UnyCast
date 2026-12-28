@@ -94,7 +94,7 @@ Dipendenze dirette (versioni fissate in `Cargo.lock`):
 
 Riferimenti di protocollo: la struttura dei frame Cast v2 segue la [definizione Chromium](https://chromium.googlesource.com/chromium/src/+/main/components/media_router/common/providers/cast/channel/proto/cast_channel.proto); Cast Streaming è stato implementato prendendo come riferimento [Open Screen](https://chromium.googlesource.com/openscreen/) (BSD-3-Clause), senza includerne il codice. Muxer MPEG‑TS, playlist HLS e server HTTP sono scritti nel progetto.
 
-Le dipendenze transitive includono anche licenze Unicode-3.0, BSD-3-Clause e ISC: elenco e obblighi in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md). Prima di distribuire binari va completato l'inventario SPDX con i testi di licenza e una SBOM.
+Le dipendenze transitive includono anche licenze Unicode-3.0, BSD-3-Clause e ISC: elenco e obblighi in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md). Chi distribuisce i binari deve includere [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), con i testi completi; si rigenera con `node scripts/licenses.mjs` quando cambiano le dipendenze.
 
 ## Marchi
 
