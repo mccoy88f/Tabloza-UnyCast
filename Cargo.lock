@@ -147,6 +147,7 @@ name = "cast-discovery"
 version = "0.1.0"
 dependencies = [
  "cast-core",
+ "if-addrs",
  "mdns-sd",
  "serde",
 ]

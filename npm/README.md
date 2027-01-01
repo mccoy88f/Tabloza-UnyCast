@@ -29,7 +29,7 @@ async function startSelected(endpoint, mediaUrl) {
 
 Use `session.status()` to query playback and `session.stop()` to stop it. Retain the session handle until stop completes. Releasing it performs no network I/O. Use a media URL the receiver can fetch directly. A successful probe confirms the control channel. Codec and file support depend on the receiver.
 
-Discovery reports individual provider errors in `snapshot.errors` and keeps the devices found by successful providers. Playback and probe failures reject with `error.code` and `error.message`. Other supported entry points include CommonJS `require('@tabloza/unycast')` and the exported TypeScript types.
+The computer that searches is not listed, even with its own AirPlay receiver on. Discovery reports individual provider errors in `snapshot.errors` and keeps the devices found by successful providers. Playback and probe failures reject with `error.code` and `error.message`. Other supported entry points include CommonJS `require('@tabloza/unycast')` and the exported TypeScript types.
 
 ## Stream live audio and video
 

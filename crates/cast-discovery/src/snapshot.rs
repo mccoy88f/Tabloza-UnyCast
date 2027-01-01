@@ -1,7 +1,7 @@
 use crate::{discover_airplay, discover_dlna, discover_google_cast};
 use cast_core::{CastError, Device, ErrorCode, Protocol};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::thread;
 use std::time::Duration;
@@ -23,6 +23,8 @@ pub struct DiscoveryFailure {
 ///
 /// A unique one-to-one match on the advertised IP groups endpoints for this
 /// snapshot. The match does not establish a persistent device identity.
+///
+/// The computer that searches is left out: a Mac with its AirPlay receiver on answers its own search.
 pub fn discover_all(timeout: Duration) -> DiscoverySnapshot {
     thread::scope(|scope| {
         let workers = [
@@ -39,11 +41,31 @@ pub fn discover_all(timeout: Duration) -> DiscoverySnapshot {
                     message: "Impossibile completare la ricerca dei ricevitori.",
                 }))
         });
-        snapshot(results)
+        snapshot(results, &own_addresses())
     })
 }
 
-fn snapshot(results: [Result<Vec<Device>, CastError>; 3]) -> DiscoverySnapshot {
+/// Addresses of this computer. Unreadable: none, and nothing is hidden.
+fn own_addresses() -> BTreeSet<IpAddr> {
+    if_addrs::get_if_addrs()
+        .map(|interfaces| interfaces.iter().map(|i| i.ip()).collect())
+        .unwrap_or_default()
+}
+
+/// Every address must be ours: computers with virtual machines or containers can share one
+/// (`192.168.64.1`, `172.17.0.1`) and still be different receivers.
+fn is_this_computer(device: &Device, own: &BTreeSet<IpAddr>) -> bool {
+    !device.endpoints.is_empty()
+        && device
+            .endpoints
+            .iter()
+            .all(|endpoint| own.contains(&endpoint.address.ip()))
+}
+
+fn snapshot(
+    results: [Result<Vec<Device>, CastError>; 3],
+    own: &BTreeSet<IpAddr>,
+) -> DiscoverySnapshot {
     let mut errors = Vec::new();
     let mut devices = Vec::new();
     // A grouped device keeps the first name and id: DLNA goes last, its search only gives an IP.
@@ -52,7 +74,10 @@ fn snapshot(results: [Result<Vec<Device>, CastError>; 3]) -> DiscoverySnapshot {
         .zip(results)
     {
         match result {
-            Ok(found) => group_devices(&mut devices, found),
+            Ok(mut found) => {
+                found.retain(|device| !is_this_computer(device, own));
+                group_devices(&mut devices, found);
+            }
             Err(error) => errors.push(DiscoveryFailure { protocol, error }),
         }
     }
@@ -143,13 +168,42 @@ mod tests {
         }
     }
 
+    fn found(results: [Result<Vec<Device>, CastError>; 3]) -> DiscoverySnapshot {
+        snapshot(results, &BTreeSet::new())
+    }
+
+    #[test]
+    fn leaves_out_the_computer_that_searches() {
+        let own = [2, 64].map(|last| IpAddr::from([192, 168, 1, last])).into();
+        let this_mac = device("This Mac", Protocol::AirPlay, &[2, 64]);
+        // Same virtual machine address as ours, and one of its own on the network.
+        let other_mac = device("Other Mac", Protocol::AirPlay, &[3, 64]);
+        let tv = device("TV", Protocol::GoogleCast, &[4]);
+        let server = device("DLNA on this Mac", Protocol::Dlna, &[2]);
+        let result = snapshot(
+            [
+                Ok(vec![tv.clone()]),
+                Ok(vec![this_mac, other_mac.clone()]),
+                Ok(vec![server]),
+            ],
+            &own,
+        );
+
+        assert_eq!(result.devices, vec![tv, other_mac]);
+    }
+
+    #[test]
+    fn knows_its_own_addresses() {
+        assert!(own_addresses().contains(&IpAddr::from([127, 0, 0, 1])));
+    }
+
     #[test]
     fn groups_a_unique_shared_ip_and_retains_each_endpoint() {
         let mut cast = device("TV del salotto", Protocol::GoogleCast, &[2, 3]);
         let dlna = device("DLNA receiver", Protocol::Dlna, &[3]);
         let other = device("Other receiver", Protocol::Dlna, &[4]);
         cast.endpoints.extend(dlna.endpoints.clone());
-        let result = snapshot([
+        let result = found([
             Ok(vec![device(
                 "TV del salotto",
                 Protocol::GoogleCast,
@@ -167,7 +221,7 @@ mod tests {
     fn names_a_tv_found_over_airplay_and_dlna_after_airplay() {
         let airplay = device("Samsung", Protocol::AirPlay, &[3]);
         let dlna = device("DLNA 192.168.1.3", Protocol::Dlna, &[3]);
-        let result = snapshot([Ok(vec![]), Ok(vec![airplay]), Ok(vec![dlna])]);
+        let result = found([Ok(vec![]), Ok(vec![airplay]), Ok(vec![dlna])]);
 
         assert_eq!(result.devices.len(), 1);
         assert_eq!(result.devices[0].name, "Samsung");
@@ -191,14 +245,14 @@ mod tests {
                 .collect::<Vec<_>>();
             let expected = cast.iter().chain(&dlna).cloned().collect::<Vec<_>>();
 
-            assert_eq!(snapshot([Ok(cast), Ok(vec![]), Ok(dlna)]).devices, expected);
+            assert_eq!(found([Ok(cast), Ok(vec![]), Ok(dlna)]).devices, expected);
         }
     }
 
     #[test]
     fn keeps_devices_when_the_other_protocol_fails() {
         let dlna = device("DLNA receiver", Protocol::Dlna, &[3]);
-        let result = snapshot([
+        let result = found([
             Err(CastError {
                 code: ErrorCode::DiscoveryDenied,
                 message: "Socket unavailable",

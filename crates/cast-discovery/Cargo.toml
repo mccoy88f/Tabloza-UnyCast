@@ -9,5 +9,6 @@ repository.workspace = true
 
 [dependencies]
 cast-core = { path = "../cast-core" }
+if-addrs = "=0.15.0"
 mdns-sd = { version = "=0.22.1", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
